@@ -11,7 +11,6 @@ import {
 } from '../services/vidrift';
 import { getPlaybackSources, isHlsSource, PlaybackSource } from '../services/streaming';
 import { GlassButton } from './GlassButton';
-import { AuthorizedSourcesPanel } from './AuthorizedSourcesPanel';
 
 interface VideoPlayerProps {
   item: MediaItem | null; episode?: Episode; onClose: () => void;
@@ -39,7 +38,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [lastProgress, setLastProgress] = useState<{ currentTime: number; duration: number } | null>(null);
-  const [showAuthorizedSources, setShowAuthorizedSources] = useState(false);
   const [audioTracks, setAudioTracks] = useState<Array<{ id: number; label: string; language: string }>>([]);
   const [selectedAudio, setSelectedAudio] = useState(-1);
   const [subtitleTracks, setSubtitleTracks] = useState<Array<{ src: string; label: string; language?: string }>>([]);
@@ -219,7 +217,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             allowFullScreen referrerPolicy="origin-when-cross-origin" />
         )}
         {activeSource?.kind === 'direct' && (
-          <video ref={videoRef} className="w-full h-full bg-black" controls playsInline autoPlay />
+          <video ref={videoRef} className="w-full h-full bg-black" controls playsInline autoPlay>{isDirect && selectedSubtitle && <track key={selectedSubtitle} kind="subtitles" src={selectedSubtitle} label={subtitleTracks.find((track) => track.src === selectedSubtitle)?.label || "Subtitles"} default />}</video>
         )}
         {isLoading && !errorMessage && (
           <div className="glass-backdrop absolute inset-0 flex items-center justify-center p-4 z-40 pointer-events-none">
@@ -273,9 +271,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           <GlassButton variant="icon" size="icon" shape="circle" onClick={toggleFullscreen} aria-label="Toggle fullscreen">{isFullscreen ? <Minimize className="w-5 h-5" /> : <Maximize className="w-5 h-5" />}</GlassButton>
         </div>
       </div>
-      {isDirect && selectedSubtitle && (
-        <track key={selectedSubtitle} kind="subtitles" src={selectedSubtitle} label={subtitleTracks.find((track) => track.src === selectedSubtitle)?.label || 'Subtitles'} default />
-      )}
+      
     </div>
     </>
   );

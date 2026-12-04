@@ -1,76 +1,40 @@
-export type StreamSubtitle = {
-  url: string;
-  language?: string;
-  label?: string;
-  format?: 'vtt' | 'srt' | 'ass';
-  default?: boolean;
-};
+import type { MediaItem } from '../types';
 
-export type AuthorizedVideoSource = {
-  id: string;
-  provider: string;
-  name: string;
-  title?: string;
-  url: string;
-  quality?: string;
-  mimeType?: string;
-  subtitles?: StreamSubtitle[];
-};
+export type PlaybackSubtitle = { src: string; label: string; language?: string };
+export type PlaybackSource =
+  | { id: string; provider: string; kind: 'embed'; url: string }
+  | { id: string; provider: string; kind: 'direct'; url: string; type: 'application/x-mpegURL' | 'video/mp4'; quality?: string; subtitles?: PlaybackSubtitle[] };
 
-export type StreamingProviderStatus = {
-  id: string;
-  name: string;
-  kind: 'embed' | 'direct';
-  configured: boolean;
-  description: string;
-};
-
-export async function getStreamingProviders(): Promise<StreamingProviderStatus[]> {
-  const response = await fetch('/api/streaming/providers');
-  if (!response.ok) throw new Error('Could not load streaming providers');
-  const data = await response.json();
-  return Array.isArray(data.providers) ? data.providers : [];
-}
-
-export async function getAuthorizedVideoSources(args: {
-  tmdbId: number;
-  mediaType: 'movie' | 'tv';
-  season?: number;
-  episode?: number;
-}): Promise<AuthorizedVideoSource[]> {
-  const params = new URLSearchParams({
-    tmdbId: String(args.tmdbId),
-    type: args.mediaType,
-  });
-  if (args.season != null) params.set('season', String(args.season));
-  if (args.episode != null) params.set('episode', String(args.episode));
-
-  const response = await fetch(`/api/streaming/sources?${params.toString()}`);
+export async function getPlaybackSources(item: MediaItem, season = 1, episode = 1): Promise<PlaybackSource[]> {
+  const rawId = item.tmdbId || String(item.id).replace(/^tmdb-(movie|tv|series)-/i, '');
+  const tmdbId = Number(rawId);
+  if (!Number.isInteger(tmdbId) || tmdbId <= 0) return [];
+  const type = item.type === 'series' || item.type === 'anime' ? 'tv' : 'movie';
+  const params = new URLSearchParams({ tmdbId: String(tmdbId), type, season: String(season), episode: String(episode) });
+  const response = await fetch('/api/streaming/sources?' + params.toString());
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(data.error || 'Authorized stream sources are unavailable');
-  }
-
-  const rawSources = Array.isArray(data.sources) ? data.sources : [];
-  return rawSources.flatMap((source: any, index: number) => {
+  if (!response.ok) throw new Error(data.error || 'Unable to load configured sources');
+  return (Array.isArray(data.sources) ? data.sources : []).flatMap((source: any, index: number) => {
     if (!source || typeof source.url !== 'string') return [];
     try {
       const url = new URL(source.url);
-      if (url.protocol !== 'https:') return [];
+      if (url.protocol !== 'https:' || !['application/x-mpegURL', 'video/mp4'].includes(source.mimeType)) return [];
       return [{
-        id: String(source.id || `${source.provider || 'source'}-${index}`),
-        provider: String(source.provider || source.name || 'Authorized source'),
-        name: String(source.name || source.provider || `Source ${index + 1}`),
-        title: typeof source.title === 'string' ? source.title : undefined,
+        id: String(source.id || 'authorized-' + index),
+        provider: String(source.provider || 'Authorized source'),
+        kind: 'direct' as const,
         url: url.toString(),
+        type: source.mimeType,
         quality: typeof source.quality === 'string' ? source.quality : undefined,
-        mimeType: typeof source.mimeType === 'string' ? source.mimeType : undefined,
-        subtitles: Array.isArray(source.subtitles) ? source.subtitles.filter((track: any) =>
-          track && typeof track.url === 'string' && track.url.startsWith('https://')
-        ) : [],
+        subtitles: Array.isArray(source.subtitles) ? source.subtitles.flatMap((track: any) => {
+          if (!track || typeof track.url !== 'string' || !track.url.startsWith('https://')) return [];
+          return [{ src: track.url, label: String(track.label || track.language || 'Subtitle'), language: track.language }];
+        }) : [],
       }];
-    } catch {
-      return [];
-    }
+    } catch { return []; }
   });
+}
+
+export function isHlsSource(url: string, mime?: string): boolean {
+  return mime === 'application/x-mpegURL' || /\.m3u8(?:$|[?#])/i.test(url);
 }
