@@ -1,66 +1,3 @@
-// ==================== MULTI-PROVIDER PLAYBACK ====================
-// VidRift remains the default embed provider. Direct sources are accepted only
-// from an operator-configured, authorized JSON catalog; this endpoint does not
-// scrape third-party players or proxy/strip provider controls.
-type AuthorizedSource = {
-  id?: string; provider?: string; label?: string; url: string;
-  type?: 'application/x-mpegURL' | 'video/mp4';
-  quality?: string;
-  subtitles?: Array<{ src: string; label: string; language?: string }>;
-};
-function readAuthorizedSources(tmdbId: string, mediaType: string, season: string, episode: string): AuthorizedSource[] {
-  const raw = process.env.AUTHORIZED_STREAMS_JSON || '[]';
-  try {
-    const catalog = JSON.parse(raw);
-    if (!Array.isArray(catalog)) return [];
-    return catalog.filter((entry: any) =>
-      String(entry.tmdbId) === tmdbId &&
-      String(entry.mediaType || 'movie') === mediaType &&
-      (mediaType !== 'tv' || (String(entry.season || 1) === season && String(entry.episode || 1) === episode)) &&
-      typeof entry.url === 'string' &&
-      /^https:\/\//i.test(entry.url) &&
-      (entry.type === 'application/x-mpegURL' || entry.type === 'video/mp4') &&
-      Array.isArray(entry.subtitles || [])
-    ).map((entry: any, index: number) => ({
-      id: String(entry.id || `authorized-${index + 1}`),
-      provider: String(entry.provider || 'Authorized source'),
-      label: String(entry.label || entry.provider || `Source ${index + 1}`),
-      url: entry.url,
-      type: entry.type,
-      quality: entry.quality ? String(entry.quality) : undefined,
-      subtitles: (entry.subtitles || []).filter((s: any) => s && typeof s.src === 'string' && /^https:\/\//i.test(s.src) && typeof s.label === 'string').map((s: any) => ({ src: s.src, label: s.label, language: s.language ? String(s.language) : undefined })),
-    }));
-  } catch {
-    return [];
-  }
-}
-
-app.get('/api/streaming/providers', (_req: Request, res: Response) => {
-  res.setHeader('Cache-Control', 'no-store');
-  res.json({
-    providers: [
-      { id: 'vidrift', name: 'VidRift', kind: 'embed', enabled: true },
-      { id: 'authorized', name: 'Configured sources', kind: 'direct', enabled: Boolean(process.env.AUTHORIZED_STREAMS_JSON) },
-    ],
-  });
-});
-
-app.get('/api/streaming/sources', (req: Request, res: Response) => {
-  const tmdbId = String(req.query.tmdbId || '');
-  const type = String(req.query.type || 'movie');
-  const season = String(req.query.season || '1');
-  const episode = String(req.query.episode || '1');
-  if (!/^\d+$/.test(tmdbId) || Number(tmdbId) <= 0 || !['movie', 'tv'].includes(type) ||
-      !/^\d+$/.test(season) || !/^\d+$/.test(episode)) {
-    return res.status(400).json({ error: 'Valid TMDB ID, media type and episode coordinates are required.' });
-  }
-  const sources = readAuthorizedSources(tmdbId, type, season, episode).map((source, index) => ({
-    ...source, id: source.id || `authorized-${index + 1}`, kind: 'direct' as const,
-  }));
-  res.setHeader('Cache-Control', 'private, no-store');
-  res.json({ tmdbId: Number(tmdbId), type, sources });
-});
-
 import express from 'express';
 import type { Request, Response } from 'express';
 import dotenv from 'dotenv';
@@ -402,52 +339,77 @@ app.get('/api/tmdb/person/:id', async (req: Request, res: Response) => {
   res.json(result.data);
 });
 
-/* Multi-provider source catalog. Accept only operator-configured, authorized HLS/MP4 sources. */
+// ==================== MULTI-PROVIDER PLAYBACK ====================
+// VidRift is the default embed. Direct URLs must be operator-owned or licensed.
+type AuthorizedSource = {
+  id?: string;
+  provider?: string;
+  name?: string;
+  url: string;
+  type: 'application/x-mpegURL' | 'video/mp4';
+  quality?: string;
+  subtitles?: Array<{ src: string; label: string; language?: string }>;
+};
+
 app.get('/api/streaming/providers', (_req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
-  res.json({ providers: [
-    { id: 'vidrift', name: 'VidRift', kind: 'embed', configured: true, description: 'Existing VidRift embed integration' },
-    { id: 'authorized', name: 'Authorized direct sources', kind: 'direct', configured: Boolean(process.env.AUTHORIZED_STREAMS_JSON), description: 'Operator-configured HLS/MP4 catalog' },
-  ] });
+  res.json({
+    providers: [
+      { id: 'vidrift', name: 'VidRift', kind: 'embed', enabled: true },
+      { id: 'authorized', name: 'Authorized direct sources', kind: 'direct', enabled: Boolean(process.env.AUTHORIZED_STREAMS_JSON) },
+    ],
+  });
 });
+
 app.get('/api/streaming/sources', (req: Request, res: Response) => {
   const tmdbId = String(req.query.tmdbId || '');
-  const mediaType = String(req.query.type || 'movie');
+  const type = String(req.query.type || 'movie');
   const season = String(req.query.season || '1');
   const episode = String(req.query.episode || '1');
-  if (!/^\d+$/.test(tmdbId) || Number(tmdbId) <= 0 || !['movie', 'tv'].includes(mediaType) ||
+
+  if (!/^\d+$/.test(tmdbId) || Number(tmdbId) <= 0 || !['movie', 'tv'].includes(type) ||
       !/^\d+$/.test(season) || !/^\d+$/.test(episode)) {
-    return res.status(400).json({ error: 'Valid TMDB ID, type, season and episode are required.' });
+    return res.status(400).json({ error: 'Valid TMDB ID, media type and episode coordinates are required.' });
   }
-  let catalog: any[] = [];
+
+  let catalog: any[];
   try {
-    const parsed = JSON.parse(process.env.AUTHORIZED_STREAMS_JSON || '[]');
-    if (!Array.isArray(parsed)) throw new Error('Catalog must be an array');
+    const parsed: unknown = JSON.parse(process.env.AUTHORIZED_STREAMS_JSON || '[]');
+    if (!Array.isArray(parsed)) throw new Error('Expected an array');
     catalog = parsed;
   } catch {
     return res.status(500).json({ error: 'AUTHORIZED_STREAMS_JSON must be a valid JSON array.' });
   }
-  const sources = catalog.filter((entry) =>
-    entry && String(entry.tmdbId) === tmdbId &&
-    String(entry.mediaType || 'movie') === mediaType &&
-    (mediaType !== 'tv' || (String(entry.season || 1) === season && String(entry.episode || 1) === episode)) &&
-    typeof entry.url === 'string' && /^https:\/\//i.test(entry.url) &&
-    ['application/x-mpegURL', 'video/mp4'].includes(entry.mimeType)
-  ).map((entry, index) => ({
-    id: String(entry.id || \`authorized-\${index + 1}\`),
-    provider: String(entry.provider || 'Authorized source'),
-    name: String(entry.name || entry.provider || \`Source \${index + 1}\`),
-    title: typeof entry.title === 'string' ? entry.title : undefined,
-    url: entry.url,
-    quality: typeof entry.quality === 'string' ? entry.quality : undefined,
-    mimeType: entry.mimeType,
-    subtitles: Array.isArray(entry.subtitles) ? entry.subtitles.filter((track: any) =>
-      track && typeof track.url === 'string' && /^https:\/\//i.test(track.url)
-    ) : [],
-  }));
+
+  const sources: AuthorizedSource[] = catalog
+    .filter((entry: any) =>
+      entry && String(entry.tmdbId) === tmdbId &&
+      String(entry.mediaType || 'movie') === type &&
+      (type !== 'tv' || (String(entry.season || 1) === season && String(entry.episode || 1) === episode)) &&
+      typeof entry.url === 'string' && /^https:\/\//i.test(entry.url) &&
+      ['application/x-mpegURL', 'video/mp4'].includes(entry.type)
+    )
+    .map((entry: any, index: number) => ({
+      id: String(entry.id || 'authorized-' + (index + 1)),
+      provider: String(entry.provider || 'Authorized source'),
+      name: String(entry.name || entry.provider || 'Source ' + (index + 1)),
+      url: entry.url,
+      type: entry.type,
+      quality: typeof entry.quality === 'string' ? entry.quality : undefined,
+      subtitles: Array.isArray(entry.subtitles) ? entry.subtitles.filter((track: any) =>
+        track && typeof track.src === 'string' && /^https:\/\//i.test(track.src) &&
+        typeof track.label === 'string'
+      ).map((track: any) => ({
+        src: track.src,
+        label: track.label,
+        language: typeof track.language === 'string' ? track.language : undefined,
+      })) : [],
+    }));
+
   res.setHeader('Cache-Control', 'private, no-store');
-  res.json({ tmdbId: Number(tmdbId), mediaType, sources });
+  res.json({ tmdbId: Number(tmdbId), type, sources: sources.map(source => ({ ...source, kind: 'direct' })) });
 });
+
 
 // Ensure unmatched /api/* endpoints return JSON 404 rather than falling through to SPA HTML
 app.all('/api/*', (_req: Request, res: Response) => {

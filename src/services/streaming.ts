@@ -18,17 +18,17 @@ export async function getPlaybackSources(item: MediaItem, season = 1, episode = 
     if (!source || typeof source.url !== 'string') return [];
     try {
       const url = new URL(source.url);
-      if (url.protocol !== 'https:' || !['application/x-mpegURL', 'video/mp4'].includes(source.mimeType)) return [];
+      if (url.protocol !== 'https:' || !['application/x-mpegURL', 'video/mp4'].includes(source.type)) return [];
       return [{
         id: String(source.id || 'authorized-' + index),
         provider: String(source.provider || 'Authorized source'),
         kind: 'direct' as const,
         url: url.toString(),
-        type: source.mimeType,
+        type: source.type,
         quality: typeof source.quality === 'string' ? source.quality : undefined,
         subtitles: Array.isArray(source.subtitles) ? source.subtitles.flatMap((track: any) => {
-          if (!track || typeof track.url !== 'string' || !track.url.startsWith('https://')) return [];
-          return [{ src: track.url, label: String(track.label || track.language || 'Subtitle'), language: track.language }];
+          if (!track || typeof track.src !== 'string' || !track.src.startsWith('https://')) return [];
+          return [{ src: track.src, label: String(track.label || track.language || 'Subtitle'), language: track.language }];
         }) : [],
       }];
     } catch { return []; }
