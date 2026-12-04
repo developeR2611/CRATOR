@@ -30,6 +30,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [currentSeason, setCurrentSeason] = useState(episode?.seasonNumber ?? 1);
   const [currentEpisode, setCurrentEpisode] = useState(episode?.episodeNumber ?? 1);
   const [sources, setSources] = useState<PlaybackSource[]>([]);
+  const [providerCatalog, setProviderCatalog] = useState<Array<{ id: string; name: string; enabled: boolean }>>([]);
   const [selectedSource, setSelectedSource] = useState<string>('vidrift');
   const [embedUrl, setEmbedUrl] = useState('');
   const [tmdbNumericId, setTmdbNumericId] = useState<number | null>(null);
@@ -64,10 +65,24 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         console.warn('[CRATOR] Direct-source catalog unavailable:', err);
         return [];
       });
+      const cinesrcUrl = new URL(`https://cinesrc.st/embed/${isTv ? 'tv' : 'movie'}/${result.tmdbId}`);
+      if (isTv) {
+        cinesrcUrl.searchParams.set('s', String(currentSeason));
+        cinesrcUrl.searchParams.set('e', String(currentEpisode));
+      }
+      cinesrcUrl.searchParams.set('autoplay', 'true');
+      cinesrcUrl.searchParams.set('color', '#f3f0ea');
+      cinesrcUrl.searchParams.set('back', 'close');
       const combined: PlaybackSource[] = [
         { id: 'vidrift', provider: 'VidRift', kind: 'embed', url: result.embedUrl },
-        ...directSources.filter((source) => source.id !== 'vidrift'),
+        { id: 'cinesrc', provider: 'CineSrc', kind: 'embed', url: cinesrcUrl.toString() },
+        ...directSources.filter((source) => source.id !== 'vidrift' && source.id !== 'cinesrc'),
       ];
+      const catalogResponse = await fetch('/api/streaming/providers');
+      if (catalogResponse.ok) {
+        const catalogData = await catalogResponse.json().catch(() => ({}));
+        setProviderCatalog(Array.isArray(catalogData.providers) ? catalogData.providers : []);
+      }
       setSources(combined);
       setSelectedSource((current) => combined.some((s) => s.id === current) ? current : 'vidrift');
     } catch (error) {
@@ -133,9 +148,24 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
-      if (!isVidRiftOrigin(event.origin)) return;
-      const data = event.data as VidRiftIncomingMessage;
+      const isCineSrc = event.origin === 'https://cinesrc.st';
+      if (!isVidRiftOrigin(event.origin) && !isCineSrc) return;
+      const data = event.data as VidRiftIncomingMessage & { currentTime?: number; duration?: number };
       if (!data || typeof data !== 'object' || !data.type) return;
+      if (isCineSrc) {
+        if ((data.type === 'cinesrc:timeupdate' || data.type === 'cinesrc:loadedmetadata') &&
+            typeof data.currentTime === 'number' && typeof data.duration === 'number') {
+          const currentTime = Math.round(data.currentTime), duration = Math.round(data.duration);
+          const progressPercent = duration > 0 ? Math.min(100, Math.round(currentTime / duration * 100)) : 0;
+          setLastProgress({ currentTime, duration });
+          if (item) onProgress?.({ mediaId: item.id, tmdbId: tmdbNumericId || extractTmdbNumericId(item) || undefined, season: isTv ? currentSeason : undefined, episode: isTv ? currentEpisode : undefined, currentTime, duration, progressPercent });
+        } else if (data.type === 'cinesrc:close' || data.type === 'cinesrc:ended') {
+          if (data.type === 'cinesrc:close') onClose();
+        } else if (data.type === 'cinesrc:error') {
+          setSourceError('CineSrc reported a playback error. Try another provider.');
+        }
+        return;
+      }
       if (data.type === 'vidrift:progress' && typeof data.currentTime === 'number' && typeof data.duration === 'number') {
         const currentTime = Math.round(data.currentTime), duration = Math.round(data.duration);
         const progressPercent = duration > 0 ? Math.min(100, Math.round(currentTime / duration * 100)) : 0;
@@ -255,6 +285,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           <label className="text-xs text-white/70">Provider
             <select value={selectedSource} onChange={(e) => { setSelectedSource(e.target.value); setSourceError(''); }} className="ml-2 rounded-lg bg-neutral-900 border border-white/20 text-white p-2 max-w-36">
               {sources.map((source) => <option key={source.id} value={source.id}>{source.provider}{source.kind === 'direct' ? ` · ${source.name || source.quality || 'Direct'}` : ''}</option>)}
+              {providerCatalog.filter((provider) => !sources.some((source) => source.id === provider.id)).map((provider) => (
+                <option key={provider.id} value={provider.id} disabled={!provider.enabled}>{provider.name}{provider.enabled ? ' · No source found' : ' · Disabled until authorized'}</option>
+              ))}
             </select>
           </label>
           {isDirect && audioTracks.length > 0 && <label className="text-xs text-white/70">Audio
