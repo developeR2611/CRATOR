@@ -94,6 +94,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   const activeSource = sources.find((source) => source.id === selectedSource) || sources[0];
   const isDirect = activeSource?.kind === 'direct';
+  const fallbackToNextSource = useCallback(() => {
+    const index = sources.findIndex((source) => source.id === selectedSource);
+    const next = index >= 0 ? sources[index + 1] : sources[0];
+    if (next) {
+      setSourceError('');
+      setSelectedSource(next.id);
+    } else {
+      setSourceError('This provider failed and no other configured source is available.');
+    }
+  }, [sources, selectedSource]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -126,16 +136,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         setSelectedQuality(-1); onLoaded();
       });
       hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, (_event, data) => setAudioTracks(data.audioTracks.map((track, id) => ({ id, label: track.name || track.lang || `Audio ${id + 1}`, language: track.lang || '' }))));
-      hls.on(Hls.Events.ERROR, (_event, data) => { if (data.fatal) { setIsLoading(false); setSourceError('This source could not be played. Try another configured provider.'); } });
+      hls.on(Hls.Events.ERROR, (_event, data) => { if (data.fatal) { setIsLoading(false); fallbackToNextSource(); } });
       hls.loadSource(url); hls.attachMedia(video);
     } else {
       video.src = url;
       video.addEventListener('loadedmetadata', onLoaded, { once: true });
-      video.addEventListener('error', () => { setIsLoading(false); setSourceError('The selected source failed to load.'); }, { once: true });
+      video.addEventListener('error', () => { setIsLoading(false); fallbackToNextSource(); }, { once: true });
       video.load();
     }
     return () => { hlsRef.current?.destroy(); hlsRef.current = null; video.removeAttribute('src'); video.load(); };
-  }, [activeSource?.id, activeSource?.url]);
+  }, [activeSource?.id, activeSource?.url, fallbackToNextSource]);
 
   const handleVideoProgress = () => {
     const video = videoRef.current;
@@ -162,7 +172,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         } else if (data.type === 'cinesrc:close' || data.type === 'cinesrc:ended') {
           if (data.type === 'cinesrc:close') onClose();
         } else if (data.type === 'cinesrc:error') {
-          setSourceError('CineSrc reported a playback error. Try another provider.');
+          fallbackToNextSource();
         }
         return;
       }
@@ -200,7 +210,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     };
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
-  }, [item, isTv, currentSeason, currentEpisode, tmdbNumericId, onClose, onNextEpisode, hasNextEpisode, onProgress, onEpisodeChange]);
+  }, [item, isTv, currentSeason, currentEpisode, tmdbNumericId, onClose, onNextEpisode, hasNextEpisode, onProgress, onEpisodeChange, fallbackToNextSource]);
 
   useEffect(() => {
     const handleFullscreen = () => {
@@ -286,7 +296,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             <select value={selectedSource} onChange={(e) => { setSelectedSource(e.target.value); setSourceError(''); }} className="ml-2 rounded-lg bg-neutral-900 border border-white/20 text-white p-2 max-w-36">
               {sources.map((source) => <option key={source.id} value={source.id}>{source.provider}{source.kind === 'direct' ? ` · ${source.name || source.quality || 'Direct'}` : ''}</option>)}
               {providerCatalog.filter((provider) => !sources.some((source) => source.id === provider.id)).map((provider) => (
-                <option key={provider.id} value={provider.id} disabled={!provider.enabled}>{provider.name}{provider.enabled ? ' · No source found' : ' · Disabled until authorized'}</option>
+                <option key={provider.id} value={provider.id} disabled>{provider.name}{provider.enabled ? ' · No source found' : ' · Disabled until authorized'}</option>
               ))}
             </select>
           </label>
