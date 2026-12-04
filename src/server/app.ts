@@ -339,9 +339,164 @@ app.get('/api/tmdb/person/:id', async (req: Request, res: Response) => {
   res.json(result.data);
 });
 
+// ==================== MULTI-PROVIDER PLAYBACK ====================
+// VidRift is the default embed. Direct URLs must be operator-owned or licensed.
+type AuthorizedSource = {
+  id?: string;
+  provider?: string;
+  name?: string;
+  url: string;
+  type: 'application/x-mpegURL' | 'video/mp4';
+  quality?: string;
+  subtitles?: Array<{ src: string; label: string; language?: string }>;
+};
+
+const AGGREGATOR_PROVIDERS = [
+  ['showbox', 'Showbox / FebBox'],
+  ['4khdhub', '4KHDHub'],
+  ['vixsrc', 'VixSrc'],
+  ['videasy', 'Videasy'],
+  ['vidlink', 'Vidlink'],
+  ['dahmermovies', 'DahmerMovies'],
+  ['streamflix', 'StreamFlix'],
+  ['vaplayer', 'VaPlayer'],
+  ['castletv', 'CastleTV'],
+  ['hdghartv', 'HDGharTV'],
+  ['netmirror', 'NetMirror'],
+  ['onetouchtv', 'OneTouchTV'],
+  ['zxcstreams', 'ZXCStreams'],
+] as const;
+
+const getEnabledAggregatorProviders = () => new Set(
+  (process.env.TMDB_EMBED_ENABLED_PROVIDERS || '')
+    .split(',')
+    .map((value) => value.trim().toLowerCase())
+    .filter((value) => AGGREGATOR_PROVIDERS.some(([id]) => id === value))
+);
+
+app.get('/api/streaming/providers', (_req: Request, res: Response) => {
+  const enabled = getEnabledAggregatorProviders();
+  const aggregatorConfigured = Boolean(process.env.TMDB_EMBED_API_BASE_URL);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    providers: [
+      { id: 'vidrift', name: 'VidRift', kind: 'embed', enabled: true },
+      { id: 'cinesrc', name: 'CineSrc', kind: 'embed', enabled: true },
+      ...AGGREGATOR_PROVIDERS.map(([id, name]) => ({
+        id, name, kind: 'aggregator', enabled: aggregatorConfigured && enabled.has(id),
+        configured: aggregatorConfigured, requiresAuthorization: true,
+      })),
+      { id: 'authorized', name: 'Authorized direct sources', kind: 'direct', enabled: (() => { try { return Array.isArray(JSON.parse(process.env.AUTHORIZED_STREAMS_JSON || '[]')) && JSON.parse(process.env.AUTHORIZED_STREAMS_JSON || '[]').length > 0; } catch { return false; } })() },
+    ],
+  });
+});
+
+app.get('/api/streaming/sources', async (req: Request, res: Response) => {
+  const tmdbId = String(req.query.tmdbId || '');
+  const type = String(req.query.type || 'movie');
+  const season = String(req.query.season || '1');
+  const episode = String(req.query.episode || '1');
+
+  if (!/^\d+$/.test(tmdbId) || Number(tmdbId) <= 0 || !['movie', 'tv'].includes(type) ||
+      !/^\d+$/.test(season) || !/^\d+$/.test(episode)) {
+    return res.status(400).json({ error: 'Valid TMDB ID, media type and episode coordinates are required.' });
+  }
+
+  let catalog: any[];
+  try {
+    const parsed: unknown = JSON.parse(process.env.AUTHORIZED_STREAMS_JSON || '[]');
+    if (!Array.isArray(parsed)) throw new Error('Expected an array');
+    catalog = parsed;
+  } catch {
+    return res.status(500).json({ error: 'AUTHORIZED_STREAMS_JSON must be a valid JSON array.' });
+  }
+
+  const sources: AuthorizedSource[] = catalog
+    .filter((entry: any) =>
+      entry && String(entry.tmdbId) === tmdbId &&
+      String(entry.mediaType || 'movie') === type &&
+      (type !== 'tv' || (String(entry.season || 1) === season && String(entry.episode || 1) === episode)) &&
+      typeof entry.url === 'string' && /^https:\/\//i.test(entry.url) &&
+      ['application/x-mpegURL', 'video/mp4'].includes(entry.type)
+    )
+    .map((entry: any, index: number) => ({
+      id: String(entry.id || 'authorized-' + (index + 1)),
+      provider: String(entry.provider || 'Authorized source'),
+      name: String(entry.name || entry.provider || 'Source ' + (index + 1)),
+      url: entry.url,
+      type: entry.type,
+      quality: typeof entry.quality === 'string' ? entry.quality : undefined,
+      subtitles: Array.isArray(entry.subtitles) ? entry.subtitles.filter((track: any) =>
+        track && typeof track.src === 'string' && /^https:\/\//i.test(track.src) &&
+        typeof track.label === 'string'
+      ).map((track: any) => ({
+        src: track.src,
+        label: track.label,
+        language: typeof track.language === 'string' ? track.language : undefined,
+      })) : [],
+    }));
+
+  // The optional self-hosted TMDB-Embed-API adapter stays off unless the
+  // operator explicitly allowlists individual providers in the environment.
+  const aggregatorBase = (process.env.TMDB_EMBED_API_BASE_URL || '').trim().replace(/\/+$/, '');
+  const enabledProviders = getEnabledAggregatorProviders();
+  const aggregatorSources: AuthorizedSource[] = [];
+  if (aggregatorBase && enabledProviders.size) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 9000);
+    try {
+      const requests = await Promise.allSettled([...enabledProviders].map(async (providerId) => {
+        const mediaPath = type === 'tv' ? 'series' : 'movie';
+        const url = new URL(`/api/streams/${providerId}/${mediaPath}/${tmdbId}`, aggregatorBase);
+        if (type === 'tv') {
+          url.searchParams.set('season', season);
+          url.searchParams.set('episode', episode);
+        }
+        const response = await fetch(url, { signal: controller.signal, headers: { Accept: 'application/json' } });
+        if (!response.ok) return [];
+        const payload: any = await response.json();
+        const entries = Array.isArray(payload) ? payload : Array.isArray(payload?.streams) ? payload.streams : [];
+        return entries.flatMap((entry: any, index: number) => {
+          // Do not expose streams requiring custom upstream headers through a plain browser player.
+          if (!entry || entry.headers || typeof entry.url !== 'string' || !/^https:\/\//i.test(entry.url)) return [];
+          const explicitType = String(entry.type || entry.mimeType || entry.mime || '');
+          const inferredType = /\.m3u8(?:$|[?#])/i.test(entry.url) ? 'application/x-mpegURL' :
+            /\.mp4(?:$|[?#])/i.test(entry.url) ? 'video/mp4' : '';
+          const mediaType = explicitType.includes('mpegURL') || explicitType.includes('mpegurl') ? 'application/x-mpegURL' :
+            explicitType.includes('video/mp4') ? 'video/mp4' : inferredType;
+          if (!mediaType) return [];
+          return [{
+            id: `${providerId}-${index + 1}`, provider: String(entry.provider || providerId),
+            name: String(entry.name || entry.title || entry.quality || providerId),
+            url: entry.url, type: mediaType,
+            quality: typeof entry.quality === 'string' ? entry.quality : undefined,
+            subtitles: Array.isArray(entry.subtitles) ? entry.subtitles.flatMap((track: any) =>
+              track && typeof (track.src || track.url) === 'string' && /^https:\/\//i.test(track.src || track.url)
+                ? [{ src: track.src || track.url, label: String(track.label || track.lang || 'Subtitle'), language: typeof track.lang === 'string' ? track.lang : undefined }]
+                : []) : [],
+          }];
+        });
+      }));
+      for (const result of requests) if (result.status === 'fulfilled') aggregatorSources.push(...result.value);
+    } catch (error) {
+      console.warn('[CRATOR] Optional provider aggregator request failed:', error);
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json({
+    tmdbId: Number(tmdbId), type,
+    sources: [...sources, ...aggregatorSources].map(source => ({ ...source, kind: 'direct' })),
+  });
+});
+
+
 // Ensure unmatched /api/* endpoints return JSON 404 rather than falling through to SPA HTML
 app.all('/api/*', (_req: Request, res: Response) => {
   res.status(404).json({ error: 'API endpoint not found' });
 });
+
 
 export default app;
