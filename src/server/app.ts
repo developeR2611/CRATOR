@@ -386,7 +386,7 @@ app.get('/api/streaming/providers', (_req: Request, res: Response) => {
         id, name, kind: 'aggregator', enabled: aggregatorConfigured && enabled.has(id),
         configured: aggregatorConfigured, requiresAuthorization: true,
       })),
-      { id: 'authorized', name: 'Authorized direct sources', kind: 'direct', enabled: Boolean(process.env.AUTHORIZED_STREAMS_JSON && process.env.AUTHORIZED_STREAMS_JSON !== '[]') },
+      { id: 'authorized', name: 'Authorized direct sources', kind: 'direct', enabled: (() => { try { return Array.isArray(JSON.parse(process.env.AUTHORIZED_STREAMS_JSON || '[]')) && JSON.parse(process.env.AUTHORIZED_STREAMS_JSON || '[]').length > 0; } catch { return false; } })() },
     ],
   });
 });
