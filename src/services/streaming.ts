@@ -3,7 +3,7 @@ import type { MediaItem } from '../types';
 export type PlaybackSubtitle = { src: string; label: string; language?: string };
 export type PlaybackSource =
   | { id: string; provider: string; kind: 'embed'; url: string }
-  | { id: string; provider: string; kind: 'direct'; url: string; type: 'application/x-mpegURL' | 'video/mp4'; quality?: string; subtitles?: PlaybackSubtitle[] };
+  | { id: string; provider: string; kind: 'direct'; url: string; type: 'application/x-mpegURL' | 'video/mp4'; name?: string; quality?: string; subtitles?: PlaybackSubtitle[] };
 
 export async function getPlaybackSources(item: MediaItem, season = 1, episode = 1): Promise<PlaybackSource[]> {
   const rawId = item.tmdbId || String(item.id).replace(/^tmdb-(movie|tv|series)-/i, '');
@@ -22,6 +22,7 @@ export async function getPlaybackSources(item: MediaItem, season = 1, episode = 
       return [{
         id: String(source.id || 'authorized-' + index),
         provider: String(source.provider || 'Authorized source'),
+        name: typeof source.name === 'string' ? source.name : undefined,
         kind: 'direct' as const,
         url: url.toString(),
         type: source.type,

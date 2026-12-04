@@ -254,7 +254,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         <div className="flex items-center gap-2 flex-wrap justify-end">
           <label className="text-xs text-white/70">Provider
             <select value={selectedSource} onChange={(e) => { setSelectedSource(e.target.value); setSourceError(''); }} className="ml-2 rounded-lg bg-neutral-900 border border-white/20 text-white p-2 max-w-36">
-              {sources.map((source) => <option key={source.id} value={source.id}>{source.provider}</option>)}
+              {sources.map((source) => <option key={source.id} value={source.id}>{source.provider}{source.kind === 'direct' ? ` · ${source.name || source.quality || 'Direct'}` : ''}</option>)}
             </select>
           </label>
           {isDirect && audioTracks.length > 0 && <label className="text-xs text-white/70">Audio
