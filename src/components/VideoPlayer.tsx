@@ -85,7 +85,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     hlsRef.current?.destroy(); hlsRef.current = null;
     setAudioTracks([]); setSelectedAudio(-1); setSubtitleTracks([]); setSelectedSubtitle('');
     setQualities([]); setSelectedQuality(-1);
-    if (!video || !isDirect || activeSource.kind !== 'direct') return;
+    if (!video || !activeSource || activeSource.kind !== 'direct') return;
     setIsLoading(true); setSourceError('');
     const url = activeSource.url;
     const subtitles = activeSource.subtitles || [];
@@ -217,7 +217,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             allowFullScreen referrerPolicy="origin-when-cross-origin" />
         )}
         {activeSource?.kind === 'direct' && (
-          <video ref={videoRef} className="w-full h-full bg-black" controls playsInline autoPlay>{isDirect && selectedSubtitle && <track key={selectedSubtitle} kind="subtitles" src={selectedSubtitle} label={subtitleTracks.find((track) => track.src === selectedSubtitle)?.label || "Subtitles"} default />}</video>
+          <video ref={videoRef} className="w-full h-full bg-black" controls playsInline autoPlay onTimeUpdate={handleVideoProgress}>{isDirect && selectedSubtitle && <track key={selectedSubtitle} kind="subtitles" src={selectedSubtitle} label={subtitleTracks.find((track) => track.src === selectedSubtitle)?.label || "Subtitles"} default />}</video>
         )}
         {isLoading && !errorMessage && (
           <div className="glass-backdrop absolute inset-0 flex items-center justify-center p-4 z-40 pointer-events-none">
