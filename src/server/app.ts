@@ -391,7 +391,7 @@ app.get('/api/streaming/providers', (_req: Request, res: Response) => {
   });
 });
 
-app.get('/api/streaming/sources', (req: Request, res: Response) => {
+app.get('/api/streaming/sources', async (req: Request, res: Response) => {
   const tmdbId = String(req.query.tmdbId || '');
   const type = String(req.query.type || 'movie');
   const season = String(req.query.season || '1');
