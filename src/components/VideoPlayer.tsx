@@ -150,7 +150,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               episodeNumber: data.episode ?? (isTv ? currentEpisode : undefined),
               currentTime: `${Math.floor(currentTime / 60)}m`, totalDuration: `${Math.floor(duration / 60)}m`,
               progressPercent, lastWatchedTimestamp: Date.now(),
-            }, ...list.filter((cw: any) => cw.mediaId !== item.id]]));
+            }, ...list.filter((cw: any) => cw.mediaId !== item.id)]));
           } catch (err) { console.warn('[CRATOR] Continue watching storage error:', err); }
           onProgress?.({ mediaId: item.id, tmdbId: data.tmdbId, season: data.season, episode: data.episode, currentTime, duration, progressPercent });
         }
