@@ -11,6 +11,7 @@ import {
 } from '../services/vidrift';
 import { getPlaybackSources, isHlsSource, PlaybackSource } from '../services/streaming';
 import { GlassButton } from './GlassButton';
+import { AuthorizedSourcesPanel } from './AuthorizedSourcesPanel';
 
 interface VideoPlayerProps {
   item: MediaItem | null; episode?: Episode; onClose: () => void;
@@ -38,6 +39,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [lastProgress, setLastProgress] = useState<{ currentTime: number; duration: number } | null>(null);
+  const [showAuthorizedSources, setShowAuthorizedSources] = useState(false);
   const [audioTracks, setAudioTracks] = useState<Array<{ id: number; label: string; language: string }>>([]);
   const [selectedAudio, setSelectedAudio] = useState(-1);
   const [subtitleTracks, setSubtitleTracks] = useState<Array<{ src: string; label: string; language?: string }>>([]);
@@ -275,5 +277,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         <track key={selectedSubtitle} kind="subtitles" src={selectedSubtitle} label={subtitleTracks.find((track) => track.src === selectedSubtitle)?.label || 'Subtitles'} default />
       )}
     </div>
+    </>
   );
 };
