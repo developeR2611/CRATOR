@@ -197,9 +197,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   }, [onClose]);
 
   const chooseAudio = (id: number) => {
-    const video = videoRef.current;
-    if (!video?.audioTracks || !activeSource || activeSource.kind !== 'direct') return;
-    for (let i = 0; i < video.audioTracks.length; i++) video.audioTracks[i].enabled = i === id;
+    if (hlsRef.current) {
+      hlsRef.current.audioTrack = id;
+      setSelectedAudio(id);
+      return;
+    }
+    const tracks = videoRef.current?.audioTracks;
+    if (!tracks || !activeSource || activeSource.kind !== 'direct') return;
+    for (let i = 0; i < tracks.length; i++) tracks[i].enabled = i === id;
     setSelectedAudio(id);
   };
   const chooseQuality = (height: number) => {
