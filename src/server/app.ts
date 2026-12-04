@@ -407,4 +407,55 @@ app.all('/api/*', (_req: Request, res: Response) => {
   res.status(404).json({ error: 'API endpoint not found' });
 });
 
+
+/* Multi-provider source catalog. Only accepts operator-configured sources that
+   are owned by, or licensed/authorized for, the CRATOR operator. */
+app.get('/api/streaming/providers', (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ providers: [
+    { id: 'vidrift', name: 'VidRift', kind: 'embed', configured: true, description: 'Existing VidRift embed integration' },
+    { id: 'authorized', name: 'Authorized direct sources', kind: 'direct', configured: Boolean(process.env.AUTHORIZED_STREAMS_JSON), description: 'Operator-configured HLS/MP4 catalog' },
+  ] });
+});
+
+app.get('/api/streaming/sources', (req: Request, res: Response) => {
+  const tmdbId = String(req.query.tmdbId || '');
+  const mediaType = String(req.query.type || 'movie');
+  const season = String(req.query.season || '1');
+  const episode = String(req.query.episode || '1');
+  if (!/^\\d+$/.test(tmdbId) || Number(tmdbId) <= 0 || !['movie', 'tv'].includes(mediaType) ||
+      !/^\\d+$/.test(season) || !/^\\d+$/.test(episode)) {
+    return res.status(400).json({ error: 'Valid TMDB ID, type, season and episode are required.' });
+  }
+  let catalog: any[] = [];
+  try {
+    const parsed = JSON.parse(process.env.AUTHORIZED_STREAMS_JSON || '[]');
+    if (!Array.isArray(parsed)) throw new Error('Catalog must be an array');
+    catalog = parsed;
+  } catch {
+    return res.status(500).json({ error: 'AUTHORIZED_STREAMS_JSON must be a valid JSON array.' });
+  }
+  const sources = catalog.filter((entry) =>
+    entry && String(entry.tmdbId) === tmdbId &&
+    String(entry.mediaType || 'movie') === mediaType &&
+    (mediaType !== 'tv' || (String(entry.season || 1) === season && String(entry.episode || 1) === episode)) &&
+    typeof entry.url === 'string' && /^https:\\/\\//i.test(entry.url) &&
+    ['application/x-mpegURL', 'video/mp4'].includes(entry.mimeType)
+  ).map((entry, index) => ({
+    id: String(entry.id || `authorized-${index + 1}`),
+    provider: String(entry.provider || 'Authorized source'),
+    name: String(entry.name || entry.provider || `Source ${index + 1}`),
+    title: typeof entry.title === 'string' ? entry.title : undefined,
+    url: entry.url,
+    quality: typeof entry.quality === 'string' ? entry.quality : undefined,
+    mimeType: entry.mimeType,
+    subtitles: Array.isArray(entry.subtitles) ? entry.subtitles.filter((track: any) =>
+      track && typeof track.url === 'string' && /^https:\\/\\//i.test(track.url)
+    ) : [],
+  }));
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json({ tmdbId: Number(tmdbId), mediaType, sources });
+});
+
+
 export default app;
