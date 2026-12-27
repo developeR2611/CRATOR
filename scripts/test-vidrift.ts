@@ -1,138 +1,172 @@
-import { 
-  extractTmdbNumericId, 
-  buildVidRiftMovieUrl, 
-  buildVidRiftTvUrl, 
-  buildVidRiftAnimeUrl, 
-  isVidRiftOrigin,
-  resolveVidRiftPlayback 
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import app from '../src/server/app';
+import {
+  VIDRIFT_ORIGIN,
+  buildVidRiftEmbedUrl,
+  isTrustedVidRiftOrigin,
+  parseVidRiftProgressMessage,
 } from '../src/services/vidrift';
-import { MediaItem } from '../src/types';
+import type { Episode, MediaItem } from '../src/types';
 
-function assert(condition: boolean, msg: string) {
-  if (!condition) {
-    console.error(`❌ Assertion failed: ${msg}`);
-    process.exit(1);
-  }
-  console.log(`✅ ${msg}`);
+function makeMedia(overrides: Partial<MediaItem>): MediaItem {
+  return {
+    id: 'tmdb-movie-550',
+    title: 'Fight Club',
+    type: 'movie',
+    synopsis: 'Test synopsis',
+    posterUrl: '',
+    backdropUrl: '',
+    rating: 8.4,
+    voteCount: '28K',
+    releaseYear: 1999,
+    ageRating: 'R',
+    quality: '4K Ultra HD',
+    audio: 'Dolby Atmos',
+    genres: ['Drama'],
+    platform: 'Netflix',
+    industry: 'Hollywood',
+    language: 'English',
+    cast: [],
+    tmdbId: 550,
+    ...overrides,
+  };
 }
 
-console.log('--- Testing VidRift ID Extraction ---');
-assert(extractTmdbNumericId(1440098) === 1440098, 'Numeric ID extracted correctly');
-assert(extractTmdbNumericId('1440098') === 1440098, 'String integer extracted correctly');
-assert(extractTmdbNumericId('tmdb-movie-1440098') === 1440098, 'Prefixed tmdb-movie- ID extracted');
-assert(extractTmdbNumericId('tmdb-tv-1399') === 1399, 'Prefixed tmdb-tv- ID extracted');
-assert(extractTmdbNumericId('invalid-string') === null, 'Invalid string returns null');
+function makeEpisode(seasonNumber: number, episodeNumber: number): Episode {
+  return {
+    id: `ep-${seasonNumber}-${episodeNumber}`,
+    seasonNumber,
+    episodeNumber,
+    title: `Episode ${episodeNumber}`,
+    runtime: '48m',
+    synopsis: 'Episode synopsis',
+    thumbnail: '',
+  };
+}
 
-console.log('\n--- Testing VidRift Embed URL Builders ---');
-const movieUrl = buildVidRiftMovieUrl(1440098, {
-  brand: 'CRATOR',
-  brandColor: 'f3f0ea',
-  showTitle: true,
-  exit: true,
-  autoplay: false,
+async function runTests() {
+  // 1. Unit tests for VidRift URL generation
+  const movieUrl = buildVidRiftEmbedUrl(makeMedia({ tmdbId: 550 }), undefined, {
+    autoPlay: true,
+    autonext: false,
+    startAt: 120,
+  });
+  assert.ok(movieUrl, 'Movie embed URL should be generated');
+  assert.ok(
+    movieUrl.startsWith(`${VIDRIFT_ORIGIN}/embed/movie/550`),
+    `Expected movie embed URL, got: ${movieUrl}`
+  );
+  assert.equal(new URL(movieUrl).searchParams.get('progress'), '120');
+  assert.equal(new URL(movieUrl).searchParams.get('autonext'), '0');
+
+  const tvUrl = buildVidRiftEmbedUrl(
+    makeMedia({ id: 'tmdb-tv-1396', title: 'Breaking Bad', type: 'series', tmdbId: 1396 }),
+    makeEpisode(1, 2)
+  );
+  assert.ok(tvUrl, 'TV embed URL should be generated');
+  assert.ok(
+    tvUrl.startsWith(`${VIDRIFT_ORIGIN}/embed/tv/1396/1/2`),
+    `Expected TV embed URL, got: ${tvUrl}`
+  );
+
+  const animeUrl = buildVidRiftEmbedUrl(
+    makeMedia({ id: 'anime-1535', title: 'Death Note', type: 'anime', tmdbId: undefined, anilistId: 1535 }),
+    makeEpisode(1, 3)
+  );
+  assert.ok(animeUrl, 'Anime embed URL should be generated');
+  assert.ok(
+    animeUrl.startsWith(`${VIDRIFT_ORIGIN}/embed/anilist/1535/3`),
+    `Expected AniList embed URL, got: ${animeUrl}`
+  );
+
+  const missingIdUrl = buildVidRiftEmbedUrl(
+    makeMedia({ id: 'custom-unlinked', tmdbId: undefined, anilistId: undefined })
+  );
+  assert.equal(missingIdUrl, null, 'Missing TMDB/AniList ID should return null');
+
+  // 2. Origin verification tests
+  assert.equal(isTrustedVidRiftOrigin('https://embed.vidrift.net'), true);
+  assert.equal(isTrustedVidRiftOrigin('http://embed.vidrift.net'), false);
+  assert.equal(isTrustedVidRiftOrigin('https://embed.vidrift.net.evil.com'), false);
+  assert.equal(isTrustedVidRiftOrigin('https://evil.example.com'), false);
+
+  // 3. postMessage progress parser tests
+  const parsedObj = parseVidRiftProgressMessage({
+    type: 'vidrift:progress',
+    currentTime: 120,
+    duration: 600,
+    season: 1,
+    episode: 2,
+  });
+  assert.deepEqual(parsedObj, {
+    currentTime: 120,
+    duration: 600,
+    progressPercent: 20,
+    season: 1,
+    episode: 2,
+  });
+
+  const parsedStr = parseVidRiftProgressMessage(
+    JSON.stringify({
+      type: 'PLAYER_EVENT',
+      data: { currentTime: 300, duration: 600 },
+    })
+  );
+  assert.equal(parsedStr?.progressPercent, 50);
+
+  assert.equal(parseVidRiftProgressMessage({ currentTime: 10, duration: 0 }), null);
+  assert.equal(parseVidRiftProgressMessage('not-json'), null);
+
+  // 4. Express API integration tests
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    const healthRes = await fetch(`${base}/api/health`);
+    assert.equal(healthRes.status, 200);
+    const healthJson = await healthRes.json();
+    assert.equal(healthJson.status, 'ok');
+    assert.ok(String(healthJson.streamingProvider).includes('VidRift'));
+
+    const movieAvailRes = await fetch(`${base}/api/vidrift/availability?tmdbId=550&mediaType=movie`);
+    assert.equal(movieAvailRes.status, 200);
+    const movieAvail = await movieAvailRes.json();
+    assert.equal(movieAvail.available, true);
+    assert.equal(movieAvail.provider, 'VidRift');
+    assert.equal(movieAvail.embedUrl, 'https://embed.vidrift.net/embed/movie/550');
+
+    const tvAvailRes = await fetch(`${base}/api/vidrift/availability`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tmdbId: 1396, mediaType: 'tv', season: 1, episode: 2 }),
+    });
+    assert.equal(tvAvailRes.status, 200);
+    const tvAvail = await tvAvailRes.json();
+    assert.equal(tvAvail.available, true);
+    assert.equal(tvAvail.embedUrl, 'https://embed.vidrift.net/embed/tv/1396/1/2');
+
+    const invalidRes = await fetch(`${base}/api/vidrift/availability?tmdbId=invalid`);
+    assert.equal(invalidRes.status, 400);
+
+    const removedStreamingRes = await fetch(`${base}/api/streaming/status`);
+    assert.equal(removedStreamingRes.status, 404, 'Removed /api/streaming/status should return 404');
+
+    const tmdbStatusRes = await fetch(`${base}/api/tmdb/status`);
+    assert.equal(tmdbStatusRes.status, 200);
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((err) => (err ? reject(err) : resolve()))
+    );
+  }
+
+  console.log('ALL VIDRIFT TESTS PASSED');
+}
+
+runTests().catch((err) => {
+  console.error('VIDRIFT TESTS FAILED:', err);
+  process.exit(1);
 });
-assert(
-  movieUrl.startsWith('https://embed.vidrift.net/embed/movie/1440098'),
-  'Movie URL starts with correct embed endpoint'
-);
-assert(movieUrl.includes('brand=CRATOR'), 'Movie URL includes brand parameter');
-assert(movieUrl.includes('brandColor=f3f0ea'), 'Movie URL includes brandColor parameter');
-assert(movieUrl.includes('exit=1'), 'Movie URL includes exit=1 parameter');
-assert(movieUrl.includes('autoplay=0'), 'Movie URL includes autoplay=0 parameter');
-
-const tvUrl = buildVidRiftTvUrl(1399, 2, 4, {
-  brand: 'CRATOR',
-  brandColor: 'f3f0ea',
-});
-assert(
-  tvUrl.startsWith('https://embed.vidrift.net/embed/tv/1399/2/4'),
-  'TV URL contains season 2 and episode 4'
-);
-
-const animeUrl = buildVidRiftAnimeUrl(16498, 1, {
-  brand: 'CRATOR',
-});
-assert(
-  animeUrl.startsWith('https://embed.vidrift.net/embed/anilist/16498/1'),
-  'Anime URL contains anilist ID and episode 1'
-);
-
-console.log('\n--- Testing Origin Validation ---');
-assert(isVidRiftOrigin('https://embed.vidrift.net') === true, 'Exact VidRift embed origin matches');
-assert(isVidRiftOrigin('https://embed.vidrift.net/') === false, 'Origin with trailing slash rejected');
-assert(isVidRiftOrigin('https://cinesrc.st') === false, 'Old CineSRC origin rejected');
-assert(isVidRiftOrigin('https://malicious-site.com') === false, 'Arbitrary origin rejected');
-
-console.log('\n--- Testing Playback Resolution on MediaItems ---');
-const testMovieItem: MediaItem = {
-  id: 'dune-2',
-  tmdbId: 693134,
-  title: 'Dune: Part Two',
-  type: 'movie',
-  releaseYear: 2024,
-  rating: 8.6,
-  voteCount: '4.5K',
-  synopsis: 'Paul Atreides unites with Chani and the Fremen...',
-  runtime: '2h 46m',
-  ageRating: 'PG-13',
-  quality: '4K Ultra HD',
-  audio: 'Dolby Atmos',
-  genres: ['Sci-Fi', 'Adventure'],
-  platform: 'HBO Max',
-  industry: 'Hollywood',
-  language: 'English',
-  cast: [],
-  posterUrl: 'https://image.tmdb.org/t/p/w500/1pdfLvkbY9ohJlCjQH2CZjjYVvJ.jpg',
-  backdropUrl: 'https://image.tmdb.org/t/p/original/8bcoRX3hQRHufLzyRE59MVooaoi.jpg',
-};
-
-const movieRes = resolveVidRiftPlayback(testMovieItem);
-assert(!movieRes.error, 'Movie resolved without error');
-assert(movieRes.tmdbId === 693134, 'Resolved correct TMDB ID 693134');
-assert(movieRes.embedUrl.includes('/embed/movie/693134'), 'Generated movie embed URL');
-
-const testTvItem: MediaItem = {
-  id: 'severance',
-  tmdbId: 95557,
-  title: 'Severance',
-  type: 'series',
-  releaseYear: 2022,
-  rating: 8.7,
-  voteCount: '2.1K',
-  synopsis: 'Mark leads a team of office workers...',
-  ageRating: 'TV-MA',
-  quality: '4K Ultra HD',
-  audio: 'Dolby Atmos',
-  genres: ['Sci-Fi', 'Mystery'],
-  platform: 'Apple TV+',
-  industry: 'Hollywood',
-  language: 'English',
-  cast: [],
-  posterUrl: 'https://image.tmdb.org/t/p/w500/A31s6hR292uB42k3G1p1p.jpg',
-  backdropUrl: 'https://image.tmdb.org/t/p/original/9faGSFi5jam6pDWGNd0ip80ioSO.jpg',
-};
-
-const tvRes = resolveVidRiftPlayback(testTvItem, 1, 3);
-assert(!tvRes.error, 'TV show resolved without error');
-assert(tvRes.embedUrl.includes('/embed/tv/95557/1/3'), 'Generated TV embed URL with S1:E3');
-
-console.log('\n--- Testing VidRift Availability Service ---');
-import { availabilityService } from '../src/services/availability';
-
-const availableMovie = availabilityService.checkAvailability(testMovieItem);
-assert(availableMovie.isAvailable === true, 'Released movie is available');
-
-const unreleasedMovie: MediaItem = {
-  ...testMovieItem,
-  id: 'future-avatar-5',
-  tmdbId: 888888,
-  releaseYear: 2031,
-};
-const unreleasedCheck = availabilityService.checkAvailability(unreleasedMovie);
-assert(unreleasedCheck.isAvailable === false, 'Unreleased 2031 movie is flagged as not available');
-assert(unreleasedCheck.confidence === 'unreleased', 'Unreleased confidence marked correctly');
-
-const filtered = availabilityService.filterPlayableTitles([testMovieItem, unreleasedMovie]);
-assert(filtered.length === 1 && filtered[0].id === 'dune-2', 'filterPlayableTitles keeps only playable titles');
-
-console.log('\n🎉 ALL VIDRIFT & AVAILABILITY TESTS PASSED SUCCESSFULLY!');

@@ -7,7 +7,7 @@ import { GlassButton } from './GlassButton';
 interface ContinueWatchingProps {
   items: ContinueWatchingItem[];
   mediaCatalog: MediaItem[];
-  onPlay: (item: MediaItem) => void;
+  onPlay: (item: MediaItem, resumeEntry?: ContinueWatchingItem) => void;
   onRemove: (mediaId: string) => void;
   onClearHistory?: () => void;
 }
@@ -21,7 +21,14 @@ export const ContinueWatching: React.FC<ContinueWatchingProps> = ({
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
 
-  if (!items.length) return null;
+  const resolvedEntries = items
+    .map((entry) => ({
+      entry,
+      media: mediaCatalog.find((m) => m.id === entry.mediaId),
+    }))
+    .filter((pair): pair is { entry: ContinueWatchingItem; media: MediaItem } => Boolean(pair.media));
+
+  if (!resolvedEntries.length) return null;
 
   const scroll = (direction: 'left' | 'right') => {
     if (scrollRef.current) {
@@ -66,19 +73,16 @@ export const ContinueWatching: React.FC<ContinueWatchingProps> = ({
         </GlassButton>
 
         <div ref={scrollRef} className="card-row">
-          {items.map((item) => {
-            const media = mediaCatalog.find((m) => m.id === item.mediaId);
-            if (!media) return null;
-
+          {resolvedEntries.map(({ entry: item, media }) => {
             return (
               <div
                 key={item.mediaId}
                 className="media-card is-wide group"
-                onClick={() => onPlay(media)}
+                onClick={() => onPlay(media, item)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
-                    onPlay(media);
+                    onPlay(media, item);
                   }
                 }}
                 role="button"

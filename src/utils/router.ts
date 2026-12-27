@@ -1,6 +1,6 @@
 import { Episode, MediaItem } from '../types';
 
-export type NavTab = 'home' | 'movies' | 'tv' | 'discover' | 'mylist' | 'search';
+export type NavTab = 'home' | 'movies' | 'tv' | 'discover' | 'mylist' | 'search' | 'status';
 
 export type AppRoute =
   | { name: 'home' }
@@ -9,6 +9,7 @@ export type AppRoute =
   | { name: 'discover' }
   | { name: 'mylist' }
   | { name: 'search'; query: string }
+  | { name: 'status' }
   | { name: 'title'; mediaType: 'movie' | 'tv' | 'auto'; id: string }
   | { name: 'watch'; mediaType: 'movie' | 'tv'; id: string; season?: number; episode?: number }
   | { name: 'notfound'; pathname: string };
@@ -20,6 +21,7 @@ export const TAB_PATHS: Record<NavTab, string> = {
   discover: '/discover',
   mylist: '/my-list',
   search: '/search',
+  status: '/status',
 };
 
 export function isItemTv(item: Pick<MediaItem, 'type'>): boolean {
@@ -64,6 +66,9 @@ export function parseAppRoute(pathname: string, search: string = ''): AppRoute {
   if (normalized === '/search') {
     const params = new URLSearchParams(search);
     return { name: 'search', query: params.get('q') || '' };
+  }
+  if (normalized === '/status' || normalized === '/streaming-status') {
+    return { name: 'status' };
   }
 
   const segments = normalized.split('/').filter(Boolean).map((s) => {

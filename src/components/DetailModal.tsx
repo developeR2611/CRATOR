@@ -116,7 +116,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const heroContentHoveredRef = useRef<boolean>(false);
   const heroIframeRef = useRef<HTMLIFrameElement | null>(null);
   const titleOpenedAtRef = useRef<number>(Date.now());
-  const isStartingVidRiftRef = useRef<boolean>(false);
+  const isStartingPlaybackRef = useRef<boolean>(false);
 
   // Cast member details modal state
   const [selectedCast, setSelectedCast] = useState<CastMember | null>(null);
@@ -156,7 +156,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'auto' });
     titleOpenedAtRef.current = Date.now();
-    isStartingVidRiftRef.current = false;
+    isStartingPlaybackRef.current = false;
     cancelHeroTrailer();
     setHeroTrailerMuted(true);
     setHeroTrailerBlocked(false);
@@ -275,7 +275,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     };
   }, [item?.id]);
 
-  // Schedule 3-second hero poster trailer autoplay; cancel immediately on close, title change, or VidRift start
+  // Schedule 3-second hero poster trailer autoplay; cancel immediately on close, title change, or playback start
   const leadTrailerKey = trailers[0]?.key;
 
   useEffect(() => {
@@ -289,7 +289,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       !leadTrailerKey ||
       heroTrailerBlocked ||
       heroTrailerFinished ||
-      isStartingVidRiftRef.current
+      isStartingPlaybackRef.current
     ) {
       return;
     }
@@ -299,7 +299,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
 
     let isCancelled = false;
     heroTimerRef.current = window.setTimeout(() => {
-      if (isCancelled || isStartingVidRiftRef.current || document.hidden) return;
+      if (isCancelled || isStartingPlaybackRef.current || document.hidden) return;
       setHeroTrailerMuted(true);
       setHeroTrailerConfirmed(false);
       setHeroTrailerActive(true);
@@ -331,7 +331,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     };
 
     const revealTrailer = () => {
-      if (isRevealed || isEffectCancelled || isStartingVidRiftRef.current) return;
+      if (isRevealed || isEffectCancelled || isStartingPlaybackRef.current) return;
       isRevealed = true;
       clearRevealTimer();
       window.clearInterval(handshakeInterval);
@@ -663,7 +663,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     if (isUnreleased) return;
     if (ep) {
       if (isFutureIsoDate(ep.releaseDate)) return;
-      isStartingVidRiftRef.current = true;
+      isStartingPlaybackRef.current = true;
       cancelHeroTrailer();
       onPlay(activeItem, ep);
       return;
@@ -684,11 +684,11 @@ export const DetailModal: React.FC<DetailModalProps> = ({
             }
           : undefined);
       if (!firstReleasedEp) return;
-      isStartingVidRiftRef.current = true;
+      isStartingPlaybackRef.current = true;
       cancelHeroTrailer();
       onPlay(activeItem, firstReleasedEp);
     } else {
-      isStartingVidRiftRef.current = true;
+      isStartingPlaybackRef.current = true;
       cancelHeroTrailer();
       onPlay(activeItem);
     }

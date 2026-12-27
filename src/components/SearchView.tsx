@@ -118,11 +118,15 @@ export const SearchView: React.FC<SearchViewProps> = ({
     if (!trimmed) {
       setResults([]);
       setIsLoading(false);
-      onQueryChange?.('');
+      if (lastEmittedQueryRef.current !== '') {
+        lastEmittedQueryRef.current = '';
+        onQueryChange?.('');
+      }
       return;
     }
 
     const timer = setTimeout(() => {
+      lastEmittedQueryRef.current = trimmed;
       onQueryChange?.(trimmed);
       executeSearch(trimmed, 1, false);
     }, 350);
@@ -134,6 +138,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
     e.preventDefault();
     const trimmed = query.trim();
     if (trimmed) {
+      lastEmittedQueryRef.current = trimmed;
       onQueryChange?.(trimmed);
       executeSearch(trimmed, 1, false);
     }

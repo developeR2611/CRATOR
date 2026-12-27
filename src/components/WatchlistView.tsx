@@ -31,6 +31,9 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
 
   const filteredItems = useMemo(() => {
     if (filterType === 'all') return watchlistItems;
+    if (filterType === 'series') {
+      return watchlistItems.filter((item) => item.type === 'series' || item.type === 'anime');
+    }
     return watchlistItems.filter((item) => item.type === filterType);
   }, [watchlistItems, filterType]);
 
@@ -108,19 +111,25 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
             <Bookmark className="w-6 h-6" />
           </div>
           <div className="space-y-1">
-            <h3 className="font-display font-bold text-lg text-[#f3f0ea]">Your list is empty</h3>
+            <h3 className="font-display font-bold text-lg text-[#f3f0ea]">
+              {watchlistItems.length > 0
+                ? `No ${filterType === 'movie' ? 'movies' : 'TV shows'} in your list`
+                : 'Your list is empty'}
+            </h3>
             <p className="text-xs text-[#9a9ba1] max-w-xs mx-auto">
-              Save movies and TV shows to your list to easily stream them anytime.
+              {watchlistItems.length > 0
+                ? 'Switch filters above or discover more titles to add.'
+                : 'Save movies and TV shows to your list to easily stream them anytime.'}
             </p>
           </div>
           <GlassButton
             variant="primary"
             size="md"
             refractive={true}
-            onClick={onExplore}
+            onClick={watchlistItems.length > 0 ? () => setFilterType('all') : onExplore}
             leftIcon={<Compass className="w-4 h-4" />}
           >
-            <span>Discover Titles</span>
+            <span>{watchlistItems.length > 0 ? 'Show All Saved' : 'Discover Titles'}</span>
           </GlassButton>
         </div>
       )}

@@ -10,6 +10,7 @@ import { DetailModal } from './components/DetailModal';
 import { VideoPlayer } from './components/VideoPlayer';
 import { SearchView } from './components/SearchView';
 import { WatchlistView } from './components/WatchlistView';
+import { StreamingStatusView } from './components/StreamingStatusView';
 import { Toast } from './components/Toast';
 import { GlassButton } from './components/GlassButton';
 
@@ -90,6 +91,7 @@ export default function App() {
   const [routeError, setRouteError] = useState<string | null>(null);
   const [routeRetryToken, setRouteRetryToken] = useState<number>(0);
   const [resolvedWatchEpisode, setResolvedWatchEpisode] = useState<Episode | undefined>(undefined);
+  const [resolvedSeasonEpisodes, setResolvedSeasonEpisodes] = useState<Episode[]>([]);
 
   // Watchlist State (with Supabase / LocalStorage synchronization)
   const [watchlistIds, setWatchlistIds] = useState<string[]>([
@@ -98,6 +100,17 @@ export default function App() {
     'cyberpunk-edgerunners',
     'arcane',
   ]);
+
+  // Persisted metadata cache for TMDB titles saved to My List or Continue Watching
+  const [savedMediaCache, setSavedMediaCache] = useState<MediaItem[]>(() => {
+    try {
+      const saved = localStorage.getItem('crator_saved_media_cache');
+      const parsed = saved ? JSON.parse(saved) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
 
   // Continue Watching state
   const [continueWatchingItems, setContinueWatchingItems] = useState<ContinueWatchingItem[]>(() => {
@@ -173,6 +186,18 @@ export default function App() {
     },
     [navigate]
   );
+
+  const rememberSavedMedia = useCallback((item: MediaItem) => {
+    setSavedMediaCache((prev) => {
+      if (prev[0]?.id === item.id) return prev;
+      const filtered = prev.filter((existing) => existing.id !== item.id);
+      const next = [item, ...filtered].slice(0, 60);
+      try {
+        localStorage.setItem('crator_saved_media_cache', JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  }, []);
 
   const cacheMediaItem = useCallback((item: MediaItem) => {
     const typeKey = isItemTv(item) ? 'tv' : 'movie';
@@ -272,6 +297,7 @@ export default function App() {
       updateWatchlist(updated);
       showToast(`Removed "${item.title}" from My List`);
     } else {
+      rememberSavedMedia(item);
       const updated = [...watchlistIds, item.id];
       updateWatchlist(updated);
       showToast(`Added "${item.title}" to My List`);
@@ -304,6 +330,12 @@ export default function App() {
         map.set(key, item);
       }
     }
+    for (const item of savedMediaCache) {
+      const key = getMediaKey(item);
+      if (!map.has(key)) {
+        map.set(key, item);
+      }
+    }
     return Array.from(map.values());
   }, [
     tmdbTrendingDayItems,
@@ -311,6 +343,7 @@ export default function App() {
     tmdbPopularItems,
     tmdbPopularTvItems,
     tmdbTopRatedItems,
+    savedMediaCache,
   ]);
 
   // Determine current route key for title / watch pages
@@ -402,10 +435,11 @@ export default function App() {
     cacheMediaItem,
   ]);
 
-  // Resolve active episode for /watch/tv/:id/:season/:episode
+  // Resolve active episode & full season episodes for /watch/tv/:id/:season/:episode
   useEffect(() => {
     if (route.name !== 'watch' || route.mediaType !== 'tv' || !activeRouteMedia) {
       setResolvedWatchEpisode(undefined);
+      setResolvedSeasonEpisodes([]);
       return;
     }
 
@@ -413,34 +447,37 @@ export default function App() {
     const episodeNum = route.episode || 1;
     const epKey = `${activeRouteMedia.id}:${seasonNum}:${episodeNum}`;
 
+    const existingSeason = activeRouteMedia.seasons?.find((s) => s.seasonNumber === seasonNum);
+    if (existingSeason?.episodes?.length) {
+      setResolvedSeasonEpisodes(existingSeason.episodes);
+    }
+
     if (selectedEpisodeRef.current?.key === epKey) {
       setResolvedWatchEpisode(selectedEpisodeRef.current.episode);
-      return;
+    } else {
+      const existingEp = existingSeason?.episodes?.find((e) => e.episodeNumber === episodeNum);
+      if (existingEp) {
+        setResolvedWatchEpisode(existingEp);
+      } else {
+        // Immediate fallback metadata so VideoPlayer resolves stream without blocking
+        setResolvedWatchEpisode({
+          id: `${activeRouteMedia.id}-s${seasonNum}e${episodeNum}`,
+          seasonNumber: seasonNum,
+          episodeNumber: episodeNum,
+          title: `Episode ${episodeNum}`,
+          runtime: '45m',
+          synopsis: activeRouteMedia.synopsis,
+          thumbnail: activeRouteMedia.backdropUrl || activeRouteMedia.posterUrl,
+        });
+      }
     }
-
-    const existingSeason = activeRouteMedia.seasons?.find((s) => s.seasonNumber === seasonNum);
-    const existingEp = existingSeason?.episodes?.find((e) => e.episodeNumber === episodeNum);
-    if (existingEp) {
-      setResolvedWatchEpisode(existingEp);
-      return;
-    }
-
-    // Set immediate placeholder so VideoPlayer starts without waiting on metadata
-    setResolvedWatchEpisode({
-      id: `${activeRouteMedia.id}-s${seasonNum}e${episodeNum}`,
-      seasonNumber: seasonNum,
-      episodeNumber: episodeNum,
-      title: `Episode ${episodeNum}`,
-      runtime: '45m',
-      synopsis: activeRouteMedia.synopsis,
-      thumbnail: activeRouteMedia.backdropUrl || activeRouteMedia.posterUrl,
-    });
 
     let isCancelled = false;
     const lookupId = activeRouteMedia.tmdbId || activeRouteMedia.id;
     getTmdbSeasonEpisodes(lookupId, seasonNum)
       .then((episodes) => {
         if (isCancelled || episodes.length === 0) return;
+        setResolvedSeasonEpisodes(episodes);
         const match = episodes.find((e) => e.episodeNumber === episodeNum);
         if (match) {
           setResolvedWatchEpisode(match);
@@ -480,6 +517,9 @@ export default function App() {
       case 'search':
         document.title = route.query ? `Search: ${route.query} — CRATOR` : 'Search — CRATOR';
         break;
+      case 'status':
+        document.title = 'Provider Status — CRATOR';
+        break;
       case 'title':
         document.title = activeRouteMedia ? `${activeRouteMedia.title} — CRATOR` : 'Title Details — CRATOR';
         break;
@@ -496,6 +536,7 @@ export default function App() {
   const handlePlay = useCallback(
     (item: MediaItem, episode?: Episode) => {
       cacheMediaItem(item);
+      rememberSavedMedia(item);
       if (episode) {
         selectedEpisodeRef.current = {
           key: `${item.id}:${episode.seasonNumber}:${episode.episodeNumber}`,
@@ -534,74 +575,135 @@ export default function App() {
 
       navigate(buildWatchPath(item, episode));
     },
-    [cacheMediaItem, navigate]
+    [cacheMediaItem, rememberSavedMedia, navigate]
   );
 
-  // Live progress update from VidRift postMessage
-  const handlePlayerProgress = (progressData: {
-    mediaId: string;
-    tmdbId?: number;
-    season?: number;
-    episode?: number;
-    currentTime: number;
-    duration: number;
-    progressPercent: number;
-  }) => {
-    setContinueWatchingItems((prev) => {
-      const exists = prev.find((cw) => cw.mediaId === progressData.mediaId);
-      const currentTimeStr = `${Math.floor(progressData.currentTime / 60)}m`;
-      const totalDurationStr = `${Math.floor(progressData.duration / 60)}m`;
+  // Live progress update from VidRift VideoPlayer
+  const handlePlayerProgress = useCallback(
+    (progressData: {
+      mediaId: string;
+      tmdbId?: number;
+      season?: number;
+      episode?: number;
+      currentTime: number;
+      duration: number;
+      progressPercent: number;
+    }) => {
+      if (activeRouteMedia && activeRouteMedia.id === progressData.mediaId) {
+        rememberSavedMedia(activeRouteMedia);
+      }
 
-      if (exists) {
+      setContinueWatchingItems((prev) => {
+        const exists = prev.find((cw) => cw.mediaId === progressData.mediaId);
+        const currentTimeStr = `${Math.floor(progressData.currentTime / 60)}m`;
+        const totalDurationStr = `${Math.floor(progressData.duration / 60)}m`;
+
+        if (exists) {
+          return [
+            {
+              ...exists,
+              seasonNumber: progressData.season ?? exists.seasonNumber,
+              episodeNumber: progressData.episode ?? exists.episodeNumber,
+              currentTime: currentTimeStr,
+              totalDuration: totalDurationStr,
+              currentTimeSeconds: progressData.currentTime,
+              durationSeconds: progressData.duration,
+              progressPercent: progressData.progressPercent,
+              lastWatchedTimestamp: Date.now(),
+            },
+            ...prev.filter((cw) => cw.mediaId !== progressData.mediaId),
+          ];
+        }
+
         return [
           {
-            ...exists,
-            seasonNumber: progressData.season ?? exists.seasonNumber,
-            episodeNumber: progressData.episode ?? exists.episodeNumber,
+            mediaId: progressData.mediaId,
+            progressPercent: progressData.progressPercent,
             currentTime: currentTimeStr,
             totalDuration: totalDurationStr,
-            progressPercent: progressData.progressPercent,
+            currentTimeSeconds: progressData.currentTime,
+            durationSeconds: progressData.duration,
+            seasonNumber: progressData.season,
+            episodeNumber: progressData.episode,
             lastWatchedTimestamp: Date.now(),
           },
-          ...prev.filter((cw) => cw.mediaId !== progressData.mediaId),
+          ...prev,
         ];
-      }
-      return prev;
-    });
-  };
+      });
+    },
+    [activeRouteMedia, rememberSavedMedia]
+  );
 
-  // Next episode handler inside Video Player
-  const handleNextEpisode = () => {
-    if (!activeRouteMedia || !resolvedWatchEpisode || !activeRouteMedia.seasons) return;
-    const season = activeRouteMedia.seasons.find(
-      (s) => s.seasonNumber === resolvedWatchEpisode.seasonNumber
-    );
-    if (!season) return;
-    const nextEp = season.episodes.find(
-      (e) => e.episodeNumber === resolvedWatchEpisode.episodeNumber + 1
-    );
-    if (nextEp) {
+  // Switch active TV episode inside CRATOR VideoPlayer
+  const handleSelectWatchEpisode = useCallback(
+    (targetEp: Episode) => {
+      if (!activeRouteMedia) return;
       selectedEpisodeRef.current = {
-        key: `${activeRouteMedia.id}:${nextEp.seasonNumber}:${nextEp.episodeNumber}`,
-        episode: nextEp,
+        key: `${activeRouteMedia.id}:${targetEp.seasonNumber}:${targetEp.episodeNumber}`,
+        episode: targetEp,
       };
-      setResolvedWatchEpisode(nextEp);
-      navigate(buildWatchPath(activeRouteMedia, nextEp), {
+      setResolvedWatchEpisode(targetEp);
+      navigate(buildWatchPath(activeRouteMedia, targetEp), {
         replace: true,
         preserveScroll: true,
       });
-      showToast(`Now Playing: Episode ${nextEp.episodeNumber} - "${nextEp.title}"`);
+      showToast(`Now Playing: S${targetEp.seasonNumber}:E${targetEp.episodeNumber} — ${targetEp.title}`);
+    },
+    [activeRouteMedia, navigate]
+  );
+
+  const activeWatchEpisodes = useMemo(() => {
+    if (resolvedSeasonEpisodes.length > 0) return resolvedSeasonEpisodes;
+    if (!activeRouteMedia || !resolvedWatchEpisode || !activeRouteMedia.seasons) return [];
+    return (
+      activeRouteMedia.seasons.find((s) => s.seasonNumber === resolvedWatchEpisode.seasonNumber)
+        ?.episodes || []
+    );
+  }, [resolvedSeasonEpisodes, activeRouteMedia, resolvedWatchEpisode]);
+
+  const nextWatchEpisode = useMemo(() => {
+    if (!resolvedWatchEpisode || activeWatchEpisodes.length === 0) return undefined;
+    return activeWatchEpisodes.find(
+      (e) => e.episodeNumber === resolvedWatchEpisode.episodeNumber + 1
+    );
+  }, [activeWatchEpisodes, resolvedWatchEpisode]);
+
+  const previousWatchEpisode = useMemo(() => {
+    if (!resolvedWatchEpisode || activeWatchEpisodes.length === 0) return undefined;
+    return activeWatchEpisodes.find(
+      (e) => e.episodeNumber === resolvedWatchEpisode.episodeNumber - 1
+    );
+  }, [activeWatchEpisodes, resolvedWatchEpisode]);
+
+  const handleNextEpisode = () => {
+    if (nextWatchEpisode) {
+      handleSelectWatchEpisode(nextWatchEpisode);
     }
   };
 
-  const hasNextEpisode = useMemo(() => {
-    if (!activeRouteMedia || !resolvedWatchEpisode || !activeRouteMedia.seasons) return false;
-    const season = activeRouteMedia.seasons.find(
-      (s) => s.seasonNumber === resolvedWatchEpisode.seasonNumber
-    );
-    if (!season) return false;
-    return season.episodes.some((e) => e.episodeNumber === resolvedWatchEpisode.episodeNumber + 1);
-  }, [activeRouteMedia, resolvedWatchEpisode]);
+  const handlePreviousEpisode = () => {
+    if (previousWatchEpisode) {
+      handleSelectWatchEpisode(previousWatchEpisode);
+    }
+  };
+
+  const hasNextEpisode = Boolean(nextWatchEpisode);
+  const hasPreviousEpisode = Boolean(previousWatchEpisode);
+
+  const savedWatchStartSeconds = useMemo(() => {
+    if (!activeRouteMedia) return 0;
+    const saved = continueWatchingItems.find((cw) => cw.mediaId === activeRouteMedia.id);
+    if (!saved || !saved.currentTimeSeconds) return 0;
+    if (
+      isItemTv(activeRouteMedia) &&
+      resolvedWatchEpisode &&
+      (saved.seasonNumber !== resolvedWatchEpisode.seasonNumber ||
+        saved.episodeNumber !== resolvedWatchEpisode.episodeNumber)
+    ) {
+      return 0;
+    }
+    return saved.currentTimeSeconds;
+  }, [activeRouteMedia, continueWatchingItems, resolvedWatchEpisode]);
 
   const handleRemoveContinueWatching = (mediaId: string) => {
     setContinueWatchingItems((prev) => prev.filter((item) => item.mediaId !== mediaId));
@@ -851,7 +953,25 @@ export default function App() {
             <ContinueWatching
               items={continueWatchingItems}
               mediaCatalog={allCatalogItems}
-              onPlay={(item) => handlePlay(item)}
+              onPlay={(item, resumeEntry) => {
+                if (
+                  isItemTv(item) &&
+                  resumeEntry?.seasonNumber &&
+                  resumeEntry?.episodeNumber
+                ) {
+                  handlePlay(item, {
+                    id: `${item.id}-s${resumeEntry.seasonNumber}e${resumeEntry.episodeNumber}`,
+                    seasonNumber: resumeEntry.seasonNumber,
+                    episodeNumber: resumeEntry.episodeNumber,
+                    title: resumeEntry.episodeTitle || `Episode ${resumeEntry.episodeNumber}`,
+                    runtime: resumeEntry.totalDuration || '45m',
+                    synopsis: item.synopsis,
+                    thumbnail: item.backdropUrl || item.posterUrl,
+                  });
+                } else {
+                  handlePlay(item);
+                }
+              }}
               onRemove={handleRemoveContinueWatching}
               onClearHistory={handleClearContinueWatching}
             />
@@ -870,7 +990,7 @@ export default function App() {
 
             <NewEpisodes
               mediaCatalog={allCatalogItems}
-              onPlay={(item) => handlePlay(item)}
+              onPlay={(item, ep) => handlePlay(item, ep)}
               onOpenDetails={openDetailsPage}
             />
 
@@ -967,7 +1087,7 @@ export default function App() {
           <div className="pt-24 pb-20 space-y-6">
             <NewEpisodes
               mediaCatalog={allCatalogItems}
-              onPlay={(item) => handlePlay(item)}
+              onPlay={(item, ep) => handlePlay(item, ep)}
               onOpenDetails={openDetailsPage}
             />
 
@@ -1052,6 +1172,15 @@ export default function App() {
         )}
 
         {/* ================================================================= */}
+        {/* PROVIDER DIAGNOSTICS PAGE (/status)                               */}
+        {/* ================================================================= */}
+        {route.name === 'status' && (
+          <div className="pt-24 pb-20">
+            <StreamingStatusView onNavigate={(path) => navigate(path)} />
+          </div>
+        )}
+
+        {/* ================================================================= */}
         {/* TITLE DETAILS PAGE (/movie/:id, /tv/:id)                          */}
         {/* ================================================================= */}
         {route.name === 'title' &&
@@ -1083,10 +1212,17 @@ export default function App() {
             <VideoPlayer
               item={activeRouteMedia}
               episode={resolvedWatchEpisode}
+              seasonEpisodes={activeWatchEpisodes}
+              initialTimeSeconds={savedWatchStartSeconds}
               onClose={() => goBack(buildTitlePath(activeRouteMedia))}
               onViewDetails={openDetailsPage}
+              onOpenStatus={() => navigate(TAB_PATHS.status)}
               onNextEpisode={handleNextEpisode}
+              onPreviousEpisode={handlePreviousEpisode}
+              onSelectEpisode={handleSelectWatchEpisode}
               hasNextEpisode={hasNextEpisode}
+              hasPreviousEpisode={hasPreviousEpisode}
+              nextEpisode={nextWatchEpisode}
               onProgress={handlePlayerProgress}
               onEpisodeChange={(season, ep) => {
                 const mediaType = isItemTv(activeRouteMedia) ? 'tv' : 'movie';
@@ -1138,6 +1274,15 @@ export default function App() {
             </div>
 
             <div className="flex items-center flex-wrap gap-2 text-xs text-[#c9c7cc]">
+              <GlassButton
+                href={TAB_PATHS.status}
+                onClick={(e) => handleLinkClick(e, TAB_PATHS.status)}
+                variant="pill"
+                size="sm"
+                shape="pill"
+              >
+                Provider Status
+              </GlassButton>
               <GlassButton
                 variant="pill"
                 size="sm"

@@ -1,32 +1,40 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { 
-  X, 
-  Maximize, 
-  Minimize, 
-  Loader2, 
-  RefreshCw, 
-  AlertCircle, 
+import {
+  X,
+  Loader2,
+  RefreshCw,
+  AlertCircle,
   Info,
-  Tv,
-  Film
+  Server,
+  Check,
 } from 'lucide-react';
-import { MediaItem, Episode } from '../types';
-import { 
-  resolveVidRiftPlayback, 
-  isVidRiftOrigin, 
-  sendVidRiftCommand,
+import type { MediaItem, Episode } from '../types';
+import type { NormalizedSource } from '../types/providers';
+import { fetchMovieSources, fetchTvSources } from '../services/providersApi';
+import {
+  buildVidRiftEmbedUrl,
   extractTmdbNumericId,
-  VidRiftIncomingMessage 
+  isTrustedVidRiftOrigin,
+  parseVidRiftProgressMessage,
+  postVidRiftCommand,
+  sendVidRiftNextUpInfo,
 } from '../services/vidrift';
 import { GlassButton } from './GlassButton';
 
-interface VideoPlayerProps {
+export interface VideoPlayerProps {
   item: MediaItem | null;
   episode?: Episode;
+  seasonEpisodes?: Episode[];
+  initialTimeSeconds?: number;
   onClose: () => void;
   onViewDetails?: (item: MediaItem) => void;
+  onOpenStatus?: () => void;
   onNextEpisode?: () => void;
+  onPreviousEpisode?: () => void;
+  onSelectEpisode?: (episode: Episode) => void;
   hasNextEpisode?: boolean;
+  hasPreviousEpisode?: boolean;
+  nextEpisode?: Episode;
   onProgress?: (progressData: {
     mediaId: string;
     tmdbId?: number;
@@ -42,220 +50,362 @@ interface VideoPlayerProps {
 export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   item,
   episode,
+  initialTimeSeconds,
   onClose,
   onViewDetails,
   onNextEpisode,
   hasNextEpisode = false,
+  nextEpisode,
   onProgress,
   onEpisodeChange,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const serverMenuRef = useRef<HTMLDivElement>(null);
+  const lastProgressSentRef = useRef<number>(0);
 
-  // Current playing season & episode (can be updated dynamically by VidRift's in-player episode selector)
+  // Lock resume offset & active session key so live onProgress ticks never reload the iframe
+  const sessionStartRef = useRef<{ key: string; seconds: number | undefined }>({
+    key: '',
+    seconds: undefined,
+  });
+  const lastLoadedKeyRef = useRef<string>('');
+  const internalEpisodeKeyRef = useRef<string>('');
+  const itemRef = useRef<MediaItem | null>(item);
+  const episodeRef = useRef<Episode | undefined>(episode);
+  itemRef.current = item;
+  episodeRef.current = episode;
+
   const [currentSeason, setCurrentSeason] = useState<number>(episode?.seasonNumber ?? 1);
   const [currentEpisode, setCurrentEpisode] = useState<number>(episode?.episodeNumber ?? 1);
-
-  // Playback URL & State
+  const [availableSources, setAvailableSources] = useState<NormalizedSource[]>([]);
+  const [activeProvider, setActiveProvider] = useState<string>('hdplay4u');
   const [embedUrl, setEmbedUrl] = useState<string>('');
   const [tmdbNumericId, setTmdbNumericId] = useState<number | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
-  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
-  const [lastProgress, setLastProgress] = useState<{ currentTime: number; duration: number } | null>(null);
+  const [reloadKey, setReloadKey] = useState<number>(0);
+  const [serverMenuOpen, setServerMenuOpen] = useState<boolean>(false);
 
-  // Sync state if episode prop changes externally
+  const isTv = item ? item.type === 'series' || item.type === 'anime' : false;
+  const itemId = item?.id ?? '';
+
   useEffect(() => {
-    if (episode) {
-      setCurrentSeason(episode.seasonNumber);
-      setCurrentEpisode(episode.episodeNumber);
+    setCurrentSeason(episode?.seasonNumber ?? 1);
+    setCurrentEpisode(episode?.episodeNumber ?? 1);
+    setServerMenuOpen(false);
+  }, [itemId, episode?.seasonNumber, episode?.episodeNumber]);
+
+  // Lock body scroll while player is mounted
+  useEffect(() => {
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = previousOverflow;
+    };
+  }, []);
+
+  // Close server menu when clicking outside
+  useEffect(() => {
+    if (!serverMenuOpen) return;
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (serverMenuRef.current && !serverMenuRef.current.contains(e.target as Node)) {
+        setServerMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, [serverMenuOpen]);
+
+  const titleToDisplay = item
+    ? isTv
+      ? `${item.title} — S${currentSeason}:E${currentEpisode}`
+      : item.title
+    : '';
+
+  const activeSourceName =
+    availableSources.find((s) => s.provider === activeProvider)?.provider_name ||
+    (activeProvider === 'hdplay4u' ? 'HDPlay4u' : 'VidRift');
+
+  const sessionKey = itemId
+    ? `${itemId}:${isTv ? currentSeason : 0}:${isTv ? currentEpisode : 0}`
+    : '';
+
+  if (sessionKey && sessionStartRef.current.key !== sessionKey) {
+    sessionStartRef.current = { key: sessionKey, seconds: initialTimeSeconds };
+    lastProgressSentRef.current = 0;
+  }
+
+  const loadPlayback = useCallback(async () => {
+    const activeItem = itemRef.current;
+    const activeEpisode = episodeRef.current;
+    if (!activeItem || !sessionKey) return;
+
+    const loadKey = `${sessionKey}:${reloadKey}`;
+    if (lastLoadedKeyRef.current === loadKey) return;
+
+    // If VidRift already switched to this episode internally, skip tearing down the iframe
+    if (internalEpisodeKeyRef.current === sessionKey && reloadKey === 0) {
+      internalEpisodeKeyRef.current = '';
+      lastLoadedKeyRef.current = loadKey;
+      return;
     }
-  }, [episode?.seasonNumber, episode?.episodeNumber]);
 
-  const isTv = item?.type === 'series' || item?.type === 'anime' || (item?.type as any) === 'tv';
+    lastLoadedKeyRef.current = loadKey;
 
-  const titleToDisplay = isTv
-    ? `${item?.title} · S${currentSeason}:E${currentEpisode}${episode?.title ? ` "${episode.title}"` : ''}`
-    : item?.title || 'CRATOR Streaming';
-
-  // --------------------------------------------------------------------------
-  // VidRift Embed Resolution
-  // --------------------------------------------------------------------------
-  const loadVidRift = useCallback(() => {
-    if (!item) return;
+    const lockedStartAt = sessionStartRef.current.seconds;
+    const computedTitle = isTv
+      ? `${activeItem.title} — S${currentSeason}:E${currentEpisode}`
+      : activeItem.title;
 
     setIsLoading(true);
     setErrorMessage(null);
     setErrorCode(null);
+    setEmbedUrl('');
+    setServerMenuOpen(false);
 
-    const result = resolveVidRiftPlayback(item, currentSeason, currentEpisode, {
-      brand: 'CRATOR',
-      brandColor: 'f3f0ea',
-      showTitle: true,
-      exit: true,
-      autoplay: true,
-    });
+    const numericId = extractTmdbNumericId(activeItem);
+    setTmdbNumericId(numericId);
 
-    if (result.error || !result.embedUrl) {
-      setErrorMessage(result.error || 'Could not resolve playback stream for this title.');
-      setErrorCode(result.errorCode || 'STREAM_UNAVAILABLE');
-      setIsLoading(false);
+    const anilistParsed = activeItem.anilistId
+      ? Number.parseInt(String(activeItem.anilistId), 10)
+      : NaN;
+    const numericAnilistId =
+      Number.isInteger(anilistParsed) && anilistParsed > 0 ? anilistParsed : undefined;
+
+    if (!numericId) {
+      const localUrl = buildVidRiftEmbedUrl(
+        activeItem,
+        isTv
+          ? {
+              id: `ep-${currentSeason}-${currentEpisode}`,
+              seasonNumber: currentSeason,
+              episodeNumber: currentEpisode,
+              title: activeEpisode?.title || `Episode ${currentEpisode}`,
+              runtime: activeEpisode?.runtime || '',
+              synopsis: activeEpisode?.synopsis || '',
+              thumbnail: activeEpisode?.thumbnail || '',
+            }
+          : undefined,
+        {
+          autoPlay: true,
+          autonext: false,
+          title: computedTitle,
+          startAt: lockedStartAt,
+        }
+      );
+
+      if (localUrl) {
+        setAvailableSources([
+          {
+            provider: 'vidrift',
+            provider_name: 'VidRift',
+            provider_type: 'embed',
+            content_type: isTv ? 'tv' : 'movie',
+            tmdb_id: 0,
+            playback_mode: 'iframe',
+            playback_url: null,
+            embed_url: localUrl,
+            embed_origin: 'https://embed.vidrift.net',
+            sandbox_compatible: false,
+            direct_streams: [],
+            audio_tracks: [],
+            subtitle_tracks: [],
+            available: true,
+            status: 'ready',
+            priority: 1,
+            checked_at: new Date().toISOString(),
+          },
+        ]);
+        setActiveProvider('vidrift');
+        setEmbedUrl(localUrl);
+      } else {
+        setAvailableSources([]);
+        setErrorMessage('This title does not have a valid TMDB or AniList ID for playback.');
+        setErrorCode('MISSING_MEDIA_ID');
+        setIsLoading(false);
+      }
       return;
     }
 
-    setEmbedUrl(result.embedUrl);
-    setTmdbNumericId(result.tmdbId);
-  }, [item, currentSeason, currentEpisode]);
+    try {
+      const res = isTv
+        ? await fetchTvSources(numericId, currentSeason, currentEpisode, {
+            title: computedTitle,
+            startAt: lockedStartAt,
+            anilistId: numericAnilistId,
+          })
+        : await fetchMovieSources(numericId, {
+            title: computedTitle,
+            startAt: lockedStartAt,
+          });
 
-  // Load when item or episode indices change
-  useEffect(() => {
-    loadVidRift();
-  }, [loadVidRift]);
+      // Ignore stale responses if the user navigated to a different title/episode
+      if (lastLoadedKeyRef.current !== loadKey) return;
 
-  // Auto-dismiss loading indicator after short delay to allow immediate interaction with player
-  useEffect(() => {
-    if (isLoading && embedUrl) {
-      const timer = setTimeout(() => setIsLoading(false), 2000);
-      return () => clearTimeout(timer);
+      const playableList = (res.sources || []).filter(
+        (s: NormalizedSource) => s.available && Boolean(s.embed_url)
+      );
+
+      setAvailableSources(playableList);
+
+      if (playableList.length > 0) {
+        const primary = playableList[0];
+        setActiveProvider(primary.provider);
+        setEmbedUrl(primary.embed_url || '');
+      } else {
+        setErrorMessage('No playable stream is currently available for this title.');
+        setErrorCode('SOURCE_UNAVAILABLE');
+        setIsLoading(false);
+      }
+    } catch {
+      if (lastLoadedKeyRef.current !== loadKey) return;
+      const fallbackUrl = buildVidRiftEmbedUrl(activeItem, activeEpisode, {
+        autoPlay: true,
+        autonext: false,
+        title: computedTitle,
+        startAt: lockedStartAt,
+      });
+      if (fallbackUrl) {
+        setAvailableSources([
+          {
+            provider: 'vidrift',
+            provider_name: 'VidRift',
+            provider_type: 'embed',
+            content_type: isTv ? 'tv' : 'movie',
+            tmdb_id: numericId,
+            playback_mode: 'iframe',
+            playback_url: null,
+            embed_url: fallbackUrl,
+            embed_origin: 'https://embed.vidrift.net',
+            sandbox_compatible: false,
+            direct_streams: [],
+            audio_tracks: [],
+            subtitle_tracks: [],
+            available: true,
+            status: 'degraded',
+            priority: 2,
+            checked_at: new Date().toISOString(),
+          },
+        ]);
+        setActiveProvider('vidrift');
+        setEmbedUrl(fallbackUrl);
+      } else {
+        setAvailableSources([]);
+        setErrorMessage('Unable to connect to the streaming service. Please try again.');
+        setErrorCode('PROVIDER_NETWORK_ERROR');
+        setIsLoading(false);
+      }
     }
-  }, [isLoading, embedUrl]);
+  }, [sessionKey, reloadKey, isTv, currentSeason, currentEpisode]);
 
-  // --------------------------------------------------------------------------
-  // VidRift postMessage Event Listener
-  // --------------------------------------------------------------------------
   useEffect(() => {
+    loadPlayback();
+  }, [loadPlayback]);
+
+  const handleSwitchServer = useCallback((source: NormalizedSource) => {
+    setServerMenuOpen(false);
+    if (!source.embed_url || source.provider === activeProvider) return;
+    setIsLoading(true);
+    setErrorMessage(null);
+    setErrorCode(null);
+    setActiveProvider(source.provider);
+    setEmbedUrl(source.embed_url);
+  }, [activeProvider]);
+
+  // Listen for VidRift progress & episode-change postMessage events
+  useEffect(() => {
+    if (!item) return;
+
     const handleMessage = (event: MessageEvent) => {
-      // 1. Strict origin validation - must match https://embed.vidrift.net
-      if (!isVidRiftOrigin(event.origin)) {
-        return;
+      if (!isTrustedVidRiftOrigin(event.origin)) return;
+
+      const parsed = parseVidRiftProgressMessage(event.data);
+      if (parsed && onProgress) {
+        const now = Date.now();
+        if (now - lastProgressSentRef.current >= 2500 || parsed.progressPercent >= 95) {
+          lastProgressSentRef.current = now;
+          onProgress({
+            mediaId: item.id,
+            tmdbId: tmdbNumericId ?? undefined,
+            season: isTv ? parsed.season ?? currentSeason : undefined,
+            episode: isTv ? parsed.episode ?? currentEpisode : undefined,
+            currentTime: parsed.currentTime,
+            duration: parsed.duration,
+            progressPercent: parsed.progressPercent,
+          });
+        }
       }
 
-      const data = event.data as VidRiftIncomingMessage;
-      if (!data || typeof data !== 'object' || !data.type) {
-        return;
-      }
+      try {
+        const raw = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
+        if (raw && typeof raw === 'object') {
+          const payload = raw as Record<string, unknown>;
+          const type = String(payload.type || payload.event || '').toLowerCase();
 
-      switch (data.type) {
-        // Playback progress update (sent every 5 seconds while playing)
-        case 'vidrift:progress': {
-          if (typeof data.currentTime === 'number' && typeof data.duration === 'number') {
-            const currentTime = Math.round(data.currentTime);
-            const duration = Math.round(data.duration);
-            const progressPercent = duration > 0 ? Math.min(100, Math.round((currentTime / duration) * 100)) : 0;
-
-            setLastProgress({ currentTime, duration });
-
-            // Persist to Continue Watching
-            if (item) {
-              try {
-                const storedRaw = localStorage.getItem('crator_continue_watching');
-                const list = storedRaw ? JSON.parse(storedRaw) : [];
-                const updatedList = [
-                  {
-                    mediaId: item.id,
-                    tmdbId: data.tmdbId || tmdbNumericId || extractTmdbNumericId(item),
-                    title: item.title,
-                    type: item.type,
-                    posterUrl: item.posterUrl,
-                    backdropUrl: item.backdropUrl,
-                    seasonNumber: data.season ?? (isTv ? currentSeason : undefined),
-                    episodeNumber: data.episode ?? (isTv ? currentEpisode : undefined),
-                    currentTime: `${Math.floor(currentTime / 60)}m`,
-                    totalDuration: `${Math.floor(duration / 60)}m`,
-                    progressPercent,
-                    lastWatchedTimestamp: Date.now(),
-                  },
-                  ...list.filter((cw: any) => cw.mediaId !== item.id),
-                ];
-                localStorage.setItem('crator_continue_watching', JSON.stringify(updatedList));
-              } catch (err) {
-                console.warn('[VidRift] Continue watching storage error:', err);
-              }
-
-              if (onProgress) {
-                onProgress({
-                  mediaId: item.id,
-                  tmdbId: data.tmdbId,
-                  season: data.season,
-                  episode: data.episode,
-                  currentTime,
-                  duration,
-                  progressPercent,
-                });
-              }
+          if (type === 'episodechange' || type === 'vidrift:episode-change') {
+            const nextS = Number(payload.season);
+            const nextE = Number(payload.episode);
+            if (Number.isInteger(nextS) && nextS > 0 && Number.isInteger(nextE) && nextE > 0) {
+              internalEpisodeKeyRef.current = `${item.id}:${nextS}:${nextE}`;
+              setCurrentSeason(nextS);
+              setCurrentEpisode(nextE);
+              onEpisodeChange?.(nextS, nextE);
             }
-          }
-          break;
-        }
-
-        // Viewer selected an episode in VidRift's in-player menu or Up Next moved on
-        case 'vidrift:episode': {
-          if (data.season && data.episode) {
-            setCurrentSeason(data.season);
-            setCurrentEpisode(data.episode);
-            if (onEpisodeChange) {
-              onEpisodeChange(data.season, data.episode);
-            }
-          }
-          break;
-        }
-
-        // Playback ended
-        case 'vidrift:ended': {
-          if (item) {
-            try {
-              const storedRaw = localStorage.getItem('crator_continue_watching');
-              const list = storedRaw ? JSON.parse(storedRaw) : [];
-              const updated = list.map((cw: any) =>
-                cw.mediaId === item.id ? { ...cw, progressPercent: 100, lastWatchedTimestamp: Date.now() } : cw
-              );
-              localStorage.setItem('crator_continue_watching', JSON.stringify(updated));
-            } catch {}
-          }
-          break;
-        }
-
-        // Viewer clicked Exit button inside VidRift player
-        case 'vidrift:exit': {
-          onClose();
-          break;
-        }
-
-        // Next episode play request from Up Next countdown
-        case 'vidrift:nextup-play': {
-          if (hasNextEpisode && onNextEpisode) {
+          } else if (
+            (type === 'ended' || type === 'vidrift:next-episode') &&
+            hasNextEpisode &&
+            onNextEpisode
+          ) {
             onNextEpisode();
           }
-          break;
         }
-
-        // Fullscreen toggle event if fs=parent is configured
-        case 'vidrift:fullscreen': {
-          if (data.on) {
-            containerRef.current?.requestFullscreen().catch(() => {});
-          } else if (document.fullscreenElement) {
-            document.exitFullscreen().catch(() => {});
-          }
-          break;
-        }
-
-        default:
-          break;
+      } catch {
+        // Ignore malformed non-JSON messages
       }
     };
 
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
-  }, [item, isTv, currentSeason, currentEpisode, tmdbNumericId, onClose, onNextEpisode, hasNextEpisode, onProgress, onEpisodeChange]);
+  }, [
+    item,
+    isTv,
+    currentSeason,
+    currentEpisode,
+    tmdbNumericId,
+    onProgress,
+    onEpisodeChange,
+    hasNextEpisode,
+    onNextEpisode,
+  ]);
+
+  // Send Next Up episode metadata to VidRift iframe when loaded
+  const handleIframeLoad = useCallback(() => {
+    setIsLoading(false);
+    if (
+      activeProvider === 'vidrift' &&
+      iframeRef.current &&
+      isTv &&
+      hasNextEpisode &&
+      nextEpisode
+    ) {
+      sendVidRiftNextUpInfo(iframeRef.current, {
+        season: nextEpisode.seasonNumber ?? currentSeason,
+        episode: nextEpisode.episodeNumber,
+        title: nextEpisode.title,
+        stillUrl: nextEpisode.thumbnail,
+        synopsis: nextEpisode.synopsis,
+      });
+    }
+  }, [activeProvider, isTv, hasNextEpisode, nextEpisode, currentSeason]);
 
   // Fullscreen change synchronization
   useEffect(() => {
     const handleFullscreenChange = () => {
       const active = Boolean(document.fullscreenElement);
-      setIsFullscreen(active);
-      if (iframeRef.current?.contentWindow) {
-        sendVidRiftCommand(iframeRef.current.contentWindow, {
+      if (activeProvider === 'vidrift' && iframeRef.current?.contentWindow) {
+        postVidRiftCommand(iframeRef.current, {
           type: 'vidrift:fullscreen-state',
           on: active,
         });
@@ -264,22 +414,24 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     document.addEventListener('fullscreenchange', handleFullscreenChange);
     return () => document.removeEventListener('fullscreenchange', handleFullscreenChange);
-  }, []);
+  }, [activeProvider]);
 
-  const toggleFullscreen = () => {
+  const toggleFullscreen = useCallback(() => {
     if (!containerRef.current) return;
     if (!document.fullscreenElement) {
       containerRef.current.requestFullscreen().catch(() => {});
     } else {
       document.exitFullscreen().catch(() => {});
     }
-  };
+  }, []);
 
-  // Keyboard shortcut listener
+  // Keyboard shortcuts matching GitHub player
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (!document.fullscreenElement) {
+        if (serverMenuOpen) {
+          setServerMenuOpen(false);
+        } else if (!document.fullscreenElement) {
           onClose();
         }
       } else if (e.key === 'f' || e.key === 'F') {
@@ -289,7 +441,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose]);
+  }, [onClose, toggleFullscreen, serverMenuOpen]);
 
   if (!item) return null;
 
@@ -298,10 +450,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       ref={containerRef}
       className="fixed inset-0 z-50 bg-black flex items-center justify-center select-none overflow-hidden"
     >
-      {/* 1. VidRift Embedded Player */}
+      {/* 1. Embedded Player */}
       <div className="relative w-full h-full flex items-center justify-center bg-black">
         {embedUrl && !errorMessage && (
           <iframe
+            key={`${activeProvider}-${embedUrl}-${reloadKey}`}
             ref={iframeRef}
             src={embedUrl}
             title={titleToDisplay}
@@ -309,7 +462,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
             allowFullScreen
             referrerPolicy="origin-when-cross-origin"
-            onLoad={() => setIsLoading(false)}
+            onLoad={handleIframeLoad}
           />
         )}
       </div>
@@ -357,7 +510,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 variant="primary"
                 size="md"
                 refractive={true}
-                onClick={loadVidRift}
+                onClick={() => setReloadKey((k) => k + 1)}
                 leftIcon={<RefreshCw className="w-4 h-4" />}
               >
                 <span>Retry Playback</span>
@@ -370,7 +523,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   onClick={() => onViewDetails(item)}
                   leftIcon={<Info className="w-4 h-4 text-[#c9c7cc]" />}
                 >
-                  <span>Details & Episodes</span>
+                  <span>Details &amp; Episodes</span>
                 </GlassButton>
               )}
 
@@ -387,9 +540,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       )}
 
       {/* 4. Top Header Bar */}
-      <div 
-        className="glass-overlay-bar absolute top-0 left-0 right-0 p-4 md:p-6 flex items-center justify-between gap-3 z-30 pointer-events-auto transition-opacity duration-300"
-      >
+      <div className="glass-overlay-bar absolute top-0 left-0 right-0 p-4 md:p-6 flex items-center justify-between gap-3 z-30 pointer-events-auto transition-opacity duration-300">
         <div className="flex items-center gap-3 min-w-0">
           <GlassButton
             variant="icon"
@@ -420,20 +571,63 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           </div>
         </div>
 
-        {/* Top Right: Details Button */}
-        <div className="flex items-center gap-2.5 shrink-0">
-          {onViewDetails && (
-            <GlassButton
-              variant="pill"
-              size="sm"
-              shape="pill"
-              refractive={true}
-              onClick={() => onViewDetails(item)}
-              title="View Details"
-              leftIcon={<Info className="w-3.5 h-3.5" />}
+        {/* Top Right: Server Change Button */}
+        <div ref={serverMenuRef} className="relative flex items-center gap-2.5 shrink-0">
+          <GlassButton
+            variant="pill"
+            size="sm"
+            shape="pill"
+            refractive={true}
+            active={serverMenuOpen}
+            onClick={() => setServerMenuOpen((open) => !open)}
+            title="Change Server"
+            aria-label="Change Server"
+            aria-expanded={serverMenuOpen}
+            aria-haspopup="menu"
+            leftIcon={<Server className="w-3.5 h-3.5" />}
+          >
+            <span>{activeSourceName}</span>
+          </GlassButton>
+
+          {serverMenuOpen && (
+            <div
+              role="menu"
+              aria-label="Select streaming server"
+              className="glass-panel absolute top-full right-0 mt-2 w-52 rounded-2xl border border-white/15 p-1.5 shadow-2xl z-50 space-y-1"
             >
-              <span>Details</span>
-            </GlassButton>
+              <div className="px-2.5 py-1 text-[10px] font-mono uppercase tracking-wider text-[#9a9ba1]">
+                Select Server
+              </div>
+              {availableSources.length > 0 ? (
+                availableSources.map((src, idx) => {
+                  const isActive = src.provider === activeProvider;
+                  return (
+                    <button
+                      key={src.provider}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={isActive}
+                      onClick={() => handleSwitchServer(src)}
+                      className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs transition-colors cursor-pointer ${
+                        isActive
+                          ? 'bg-white/15 text-[#f3f0ea] font-semibold'
+                          : 'text-[#c9c7cc] hover:bg-white/10 hover:text-[#f3f0ea]'
+                      }`}
+                    >
+                      <span className="truncate">
+                        {src.provider_name}
+                        <span className="ml-1.5 text-[10px] font-mono text-[#9a9ba1]">
+                          {idx === 0 ? 'Primary' : 'Backup'}
+                        </span>
+                      </span>
+                      {isActive && <Check className="w-3.5 h-3.5 shrink-0 text-[#f3f0ea]" />}
+                    </button>
+                  );
+                })
+              ) : (
+                <div className="px-3 py-2 text-xs text-[#9a9ba1]">No servers available</div>
+              )}
+            </div>
           )}
         </div>
       </div>

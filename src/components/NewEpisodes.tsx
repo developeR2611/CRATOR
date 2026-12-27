@@ -1,14 +1,31 @@
 import React, { useRef } from 'react';
 import { ChevronLeft, ChevronRight, Play } from 'lucide-react';
 import { NEW_EPISODES, NewEpisodeItem } from '../data/mockData';
-import { MediaItem } from '../types';
+import { Episode, MediaItem } from '../types';
 import { ImageWithFallback } from './ImageWithFallback';
 import { GlassButton } from './GlassButton';
 
 interface NewEpisodesProps {
   mediaCatalog: MediaItem[];
-  onPlay: (item: MediaItem) => void;
+  onPlay: (item: MediaItem, episode?: Episode) => void;
   onOpenDetails: (item: MediaItem) => void;
+}
+
+function parseEpisodeFromBadge(media: MediaItem, ep: NewEpisodeItem): Episode | undefined {
+  const match = ep.seasonEpisode.match(/S(\d+)\s*[·:x-]?\s*E(\d+)/i);
+  if (!match) return undefined;
+  const seasonNumber = Number.parseInt(match[1], 10);
+  const episodeNumber = Number.parseInt(match[2], 10);
+  if (!Number.isInteger(seasonNumber) || !Number.isInteger(episodeNumber)) return undefined;
+  return {
+    id: `${media.id}-s${seasonNumber}e${episodeNumber}`,
+    seasonNumber,
+    episodeNumber,
+    title: ep.episodeTitle,
+    runtime: ep.runtime,
+    synopsis: media.synopsis,
+    thumbnail: ep.thumbnail || media.backdropUrl || media.posterUrl,
+  };
 }
 
 export const NewEpisodes: React.FC<NewEpisodesProps> = ({
@@ -95,7 +112,7 @@ export const NewEpisodes: React.FC<NewEpisodesProps> = ({
                       shape="circle"
                       onClick={(e) => {
                         e.stopPropagation();
-                        if (media) onPlay(media);
+                        if (media) onPlay(media, parseEpisodeFromBadge(media, ep));
                       }}
                       className="w-11 h-11 pointer-events-auto"
                       title="Play Episode"

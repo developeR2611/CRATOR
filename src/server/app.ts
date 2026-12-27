@@ -1,6 +1,7 @@
 import express from 'express';
 import type { Request, Response } from 'express';
 import dotenv from 'dotenv';
+import providersRouter from './providers/routes';
 
 dotenv.config();
 
@@ -104,47 +105,77 @@ async function callTmdbApi(endpoint: string, params: Record<string, string | num
 app.get('/api/health', (_req: Request, res: Response) => {
   res.json({
     status: 'ok',
-    streamingProvider: 'VidRift',
+    streamingProvider: 'VidRift + HDPlay4u',
     metadataProvider: 'TMDB',
     hasTmdbKey: Boolean(getTmdbKey()),
   });
 });
 
-// ==================== VIDRIFT AVAILABILITY REGISTRY ====================
-const availabilityCache = new Map<string, { available: boolean; reason: string; timestamp: number }>();
+// ==================== UNIFIED PROVIDER ROUTES (VIDRIFT + HDPLAY4U) ====================
+app.use('/api/providers', providersRouter);
+
+// ==================== VIDRIFT AVAILABILITY ROUTES ====================
+function buildVidRiftAvailabilityPayload(
+  rawTmdbId: unknown,
+  rawType: unknown,
+  rawSeason?: unknown,
+  rawEpisode?: unknown
+) {
+  const cleanId = String(rawTmdbId || '')
+    .replace(/^tmdb-(movie|tv|series)-/i, '')
+    .replace(/\D/g, '')
+    .trim();
+  const tmdbId = Number.parseInt(cleanId, 10);
+  if (!Number.isInteger(tmdbId) || tmdbId <= 0) {
+    return null;
+  }
+
+  const typeStr = String(rawType || 'movie').toLowerCase();
+  const mediaType = typeStr === 'tv' || typeStr === 'series' || typeStr === 'anime' ? 'tv' : 'movie';
+  const season = Number.parseInt(String(rawSeason || '1'), 10);
+  const episode = Number.parseInt(String(rawEpisode || '1'), 10);
+  const safeSeason = Number.isInteger(season) && season > 0 ? season : 1;
+  const safeEpisode = Number.isInteger(episode) && episode > 0 ? episode : 1;
+
+  const embedUrl =
+    mediaType === 'tv'
+      ? `https://embed.vidrift.net/embed/tv/${tmdbId}/${safeSeason}/${safeEpisode}`
+      : `https://embed.vidrift.net/embed/movie/${tmdbId}`;
+
+  return {
+    available: true,
+    provider: 'VidRift',
+    tmdbId,
+    mediaType,
+    ...(mediaType === 'tv' ? { season: safeSeason, episode: safeEpisode } : {}),
+    embedUrl,
+  };
+}
 
 app.get('/api/vidrift/availability', (req: Request, res: Response) => {
-  const tmdbId = req.query.tmdbId ? String(req.query.tmdbId) : '';
-  const type = req.query.type ? String(req.query.type) : 'movie';
-
-  if (!tmdbId) {
-    return res.status(400).json({ error: 'tmdbId query parameter required' });
+  const payload = buildVidRiftAvailabilityPayload(
+    req.query.tmdbId,
+    req.query.type || req.query.mediaType,
+    req.query.season,
+    req.query.episode
+  );
+  if (!payload) {
+    return res.status(400).json({ available: false, error: 'Valid positive numeric tmdbId is required.' });
   }
-
-  const key = `${type}:${tmdbId}`;
-  const record = availabilityCache.get(key);
-
-  if (record) {
-    return res.json({ found: true, ...record });
-  }
-
-  res.json({ found: false, tmdbId, type, checkedAt: Date.now() });
+  res.json(payload);
 });
 
 app.post('/api/vidrift/availability', (req: Request, res: Response) => {
-  const { tmdbId, type = 'movie', available = true, reason = 'client_verified' } = req.body || {};
-  if (!tmdbId) {
-    return res.status(400).json({ error: 'tmdbId required in body' });
+  const payload = buildVidRiftAvailabilityPayload(
+    req.body?.tmdbId,
+    req.body?.type || req.body?.mediaType,
+    req.body?.season,
+    req.body?.episode
+  );
+  if (!payload) {
+    return res.status(400).json({ available: false, error: 'Valid positive numeric tmdbId is required.' });
   }
-
-  const key = `${type}:${tmdbId}`;
-  availabilityCache.set(key, {
-    available: Boolean(available),
-    reason: String(reason),
-    timestamp: Date.now(),
-  });
-
-  res.json({ success: true, key, available });
+  res.json(payload);
 });
 
 // ==================== TMDB API ROUTES ====================
@@ -209,9 +240,21 @@ app.get('/api/tmdb/search', async (req: Request, res: Response) => {
   res.json(result.data);
 });
 
+function parseTmdbRouteId(rawId: unknown): string | null {
+  const clean = String(rawId || '')
+    .replace(/^tmdb-(movie|tv|series)-/i, '')
+    .replace(/^tmdb-/i, '')
+    .trim();
+  return /^\d+$/.test(clean) && Number(clean) > 0 ? clean : null;
+}
+
 // 4. Movie Details (including credits, recommendations, and official logos)
 app.get('/api/tmdb/movie/:id', async (req: Request, res: Response) => {
-  const result = await callTmdbApi(`/movie/${req.params.id}`, {
+  const cleanId = parseTmdbRouteId(req.params.id);
+  if (!cleanId) {
+    return res.status(400).json({ error: 'Valid numeric TMDB movie ID is required.' });
+  }
+  const result = await callTmdbApi(`/movie/${cleanId}`, {
     append_to_response: 'credits,videos,recommendations,images',
     include_image_language: 'en,null',
     language: 'en-US',
@@ -222,8 +265,12 @@ app.get('/api/tmdb/movie/:id', async (req: Request, res: Response) => {
 
 // 5. TV Show Details (including credits, recommendations, and official logos)
 app.get('/api/tmdb/tv/:id', async (req: Request, res: Response) => {
-  const result = await callTmdbApi(`/tv/${req.params.id}`, {
-    append_to_response: 'credits,videos,recommendations,images',
+  const cleanId = parseTmdbRouteId(req.params.id);
+  if (!cleanId) {
+    return res.status(400).json({ error: 'Valid numeric TMDB TV ID is required.' });
+  }
+  const result = await callTmdbApi(`/tv/${cleanId}`, {
+    append_to_response: 'credits,videos,recommendations,images,external_ids',
     include_image_language: 'en,null',
     language: 'en-US',
   });
@@ -233,8 +280,12 @@ app.get('/api/tmdb/tv/:id', async (req: Request, res: Response) => {
 
 // 5b. Dedicated Movie/TV Images & Logos endpoint
 app.get('/api/tmdb/:type/:id/images', async (req: Request, res: Response) => {
+  const cleanId = parseTmdbRouteId(req.params.id);
+  if (!cleanId) {
+    return res.status(400).json({ error: 'Valid numeric TMDB ID is required.' });
+  }
   const type = req.params.type === 'tv' || req.params.type === 'series' ? 'tv' : 'movie';
-  const result = await callTmdbApi(`/${type}/${req.params.id}/images`, {
+  const result = await callTmdbApi(`/${type}/${cleanId}/images`, {
     include_image_language: 'en,null',
   });
   if (!result.ok) return res.status(result.status || 500).json(result);
@@ -243,7 +294,12 @@ app.get('/api/tmdb/:type/:id/images', async (req: Request, res: Response) => {
 
 // 6. TV Season Episodes
 app.get('/api/tmdb/tv/:id/season/:season_number', async (req: Request, res: Response) => {
-  const result = await callTmdbApi(`/tv/${req.params.id}/season/${req.params.season_number}`, {
+  const cleanId = parseTmdbRouteId(req.params.id);
+  const seasonNumber = String(req.params.season_number || '').trim();
+  if (!cleanId || !/^\d+$/.test(seasonNumber)) {
+    return res.status(400).json({ error: 'Valid numeric TMDB TV ID and season number are required.' });
+  }
+  const result = await callTmdbApi(`/tv/${cleanId}/season/${seasonNumber}`, {
     language: 'en-US',
   });
   if (!result.ok) return res.status(result.status || 500).json(result);
@@ -253,7 +309,8 @@ app.get('/api/tmdb/tv/:id/season/:season_number', async (req: Request, res: Resp
 // 7. Popular Movies/Series
 app.get('/api/tmdb/popular/:type', async (req: Request, res: Response) => {
   const endpoint = req.params.type === 'tv' || req.params.type === 'series' ? '/tv/popular' : '/movie/popular';
-  const page = req.query.page ? Number(req.query.page) : 1;
+  const rawPage = req.query.page ? Number(req.query.page) : 1;
+  const page = Number.isInteger(rawPage) && rawPage > 0 ? rawPage : 1;
   const result = await callTmdbApi(endpoint, { language: 'en-US', page });
   if (!result.ok) return res.status(result.status || 500).json(result);
   res.json(result.data);
@@ -262,7 +319,8 @@ app.get('/api/tmdb/popular/:type', async (req: Request, res: Response) => {
 // 8. Top Rated Movies/Series
 app.get('/api/tmdb/top_rated/:type', async (req: Request, res: Response) => {
   const endpoint = req.params.type === 'tv' || req.params.type === 'series' ? '/tv/top_rated' : '/movie/top_rated';
-  const page = req.query.page ? Number(req.query.page) : 1;
+  const rawPage = req.query.page ? Number(req.query.page) : 1;
+  const page = Number.isInteger(rawPage) && rawPage > 0 ? rawPage : 1;
   const result = await callTmdbApi(endpoint, { language: 'en-US', page });
   if (!result.ok) return res.status(result.status || 500).json(result);
   res.json(result.data);
@@ -270,8 +328,11 @@ app.get('/api/tmdb/top_rated/:type', async (req: Request, res: Response) => {
 
 // 9. Recommendations & Similar Titles
 app.get('/api/tmdb/:type/:id/recommendations', async (req: Request, res: Response) => {
+  const cleanId = parseTmdbRouteId(req.params.id);
+  if (!cleanId) {
+    return res.status(400).json({ error: 'Valid numeric TMDB ID is required.' });
+  }
   const mediaType = req.params.type === 'tv' || req.params.type === 'series' ? 'tv' : 'movie';
-  const cleanId = String(req.params.id).replace(/^tmdb-(movie|tv|series)-/, '');
   const result = await callTmdbApi(`/${mediaType}/${cleanId}/recommendations`, { language: 'en-US', page: 1 });
   if (!result.ok) return res.status(result.status || 500).json(result);
   res.json(result.data);

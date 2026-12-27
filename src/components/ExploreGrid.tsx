@@ -1,11 +1,10 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { ChevronDown, Dices } from 'lucide-react';
 import { MediaItem } from '../types';
-import { 
-  GENRES_LIST, 
-  LANGUAGES_LIST, 
-  YEARS_LIST, 
-  PLATFORMS_LIST 
+import {
+  GENRES_LIST,
+  LANGUAGES_LIST,
+  PLATFORMS_LIST,
 } from '../data/mockData';
 import { MediaCard } from './MediaCard';
 import { availabilityService } from '../services/availability';
@@ -29,7 +28,7 @@ export const ExploreGrid: React.FC<ExploreGridProps> = ({
   initialType = 'all',
 }) => {
   const [selectedType, setSelectedType] = useState<'all' | 'movie' | 'series'>(
-    initialType === 'anime' ? 'series' : (initialType as any)
+    initialType === 'anime' ? 'series' : (initialType as 'all' | 'movie' | 'series')
   );
   const [selectedGenre, setSelectedGenre] = useState<string>('All');
   const [selectedYear, setSelectedYear] = useState<string>('All');
@@ -38,10 +37,14 @@ export const ExploreGrid: React.FC<ExploreGridProps> = ({
   const [selectedPlatform, setSelectedPlatform] = useState<string>('All');
   const [sortBy, setSortBy] = useState<'popularity' | 'rating' | 'newest'>('popularity');
 
+  useEffect(() => {
+    setSelectedType(initialType === 'anime' ? 'series' : (initialType as 'all' | 'movie' | 'series'));
+  }, [initialType]);
+
   // Filter & sort logic
   const filteredItems = useMemo(() => {
     return mediaCatalog.filter((item) => {
-      // Verified Availability on VidRift (also show upcoming unreleased titles without Play button)
+      // Verified catalog availability (also show upcoming unreleased titles without Play button)
       const avail = availabilityService.checkAvailability(item);
       if (!avail.isAvailable && avail.confidence !== 'unreleased') return false;
 
@@ -59,6 +62,7 @@ export const ExploreGrid: React.FC<ExploreGridProps> = ({
         if (selectedYear === '2026' && item.releaseYear !== 2026) return false;
         if (selectedYear === '2025' && item.releaseYear !== 2025) return false;
         if (selectedYear === '2024' && item.releaseYear !== 2024) return false;
+        if (selectedYear === '2020-2023' && (item.releaseYear < 2020 || item.releaseYear > 2023)) return false;
         if (selectedYear === 'Classics' && item.releaseYear >= 2020) return false;
       }
       // Rating
@@ -167,6 +171,7 @@ export const ExploreGrid: React.FC<ExploreGridProps> = ({
               <option value="2026" className="bg-[#111215] text-white">2026</option>
               <option value="2025" className="bg-[#111215] text-white">2025</option>
               <option value="2024" className="bg-[#111215] text-white">2024</option>
+              <option value="2020-2023" className="bg-[#111215] text-white">2020–2023</option>
               <option value="Classics" className="bg-[#111215] text-white">Classics</option>
             </select>
             <ChevronDown className="w-3.5 h-3.5 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none opacity-60" />

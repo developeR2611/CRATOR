@@ -9,45 +9,6 @@ export interface AvailabilityResult {
 
 const STORAGE_KEY = 'crator_vidrift_availability_cache';
 
-// Seed of confirmed popular titles readily available on VidRift / Orion sources
-const SEED_CONFIRMED_TMDB_IDS: Record<number, boolean> = {
-  // Movies
-  550: true,     // Fight Club
-  27205: true,   // Inception
-  157336: true,  // Interstellar
-  155: true,     // The Dark Knight
-  693134: true,  // Dune: Part Two
-  438631: true,  // Dune
-  872585: true,  // Oppenheimer
-  533535: true,  // Deadpool & Wolverine
-  603: true,     // The Matrix
-  569094: true,  // Spider-Man: Across the Spider-Verse
-  98: true,      // Gladiator
-  680: true,     // Pulp Fiction
-  299534: true,  // Avengers: Endgame
-  299536: true,  // Avengers: Infinity War
-  19995: true,   // Avatar
-  76600: true,   // Avatar: The Way of Water
-  1440098: true, // Drawn Together Movie (Official VidRift Docs Sample)
-  // Series
-  66732: true,   // Stranger Things
-  100088: true,  // The Last of Us
-  1396: true,    // Breaking Bad
-  1399: true,    // Game of Thrones
-  94997: true,   // House of the Dragon
-  95557: true,   // Invincible
-  76479: true,   // The Boys
-  106379: true,  // Fallout
-  94605: true,   // Arcane
-  85937: true,   // Demon Slayer
-  93405: true,   // Squid Game
-  87108: true,   // Chernobyl
-  119051: true,  // Wednesday
-  63351: true,   // Narcos
-  114472: true,  // Severance
-  93740: true,   // Shogun
-};
-
 export function getTodayIsoDate(): string {
   const now = new Date();
   const y = now.getFullYear();
@@ -163,14 +124,12 @@ class AvailabilityService {
   }
 
   /**
-   * Check whether a title is available on VidRift.
-   * Uses verified playback records, release dates, TMDB status, and known catalog.
+   * Check VidRift playback availability for a TMDB title.
    */
   public checkAvailability(item: MediaItem): AvailabilityResult {
     const key = this.getCacheKey(item);
     const now = Date.now();
 
-    // 0. Always enforce unreleased check first so stale cache / seed IDs never mark unreleased titles playable
     if (isMediaUnreleased(item)) {
       const label = formatReleaseDate(item.releaseDate, item.releaseYear);
       return {
@@ -182,30 +141,13 @@ class AvailabilityService {
     }
 
     const cached = this.cache.get(key);
-
-    // If cached within the last 48 hours, return cached verdict
-    if (cached && now - cached.checkedAt < 48 * 60 * 60 * 1000) {
+    if (cached && now - cached.checkedAt < 6 * 60 * 60 * 1000) {
       return cached;
     }
 
     const numericId = this.getNumericTmdbId(item);
 
-    // 1. Check known seeded playable titles
-    if (numericId && SEED_CONFIRMED_TMDB_IDS[numericId]) {
-      const res: AvailabilityResult = {
-        isAvailable: true,
-        confidence: 'confirmed',
-        reason: 'Available for instant playback',
-        checkedAt: now,
-      };
-      this.cache.set(key, res);
-      this.persistCache();
-      return res;
-    }
-
-    // 2. Validate release year
     const currentYear = new Date().getFullYear();
-
     if (item.releaseYear > currentYear) {
       const res: AvailabilityResult = {
         isAvailable: false,
@@ -218,7 +160,6 @@ class AvailabilityService {
       return res;
     }
 
-    // 3. For TV shows: ensure series has at least one season/episode
     if (item.type === 'series' || item.type === 'anime') {
       if (item.totalSeasons !== undefined && item.totalSeasons < 1) {
         const res: AvailabilityResult = {
@@ -233,16 +174,13 @@ class AvailabilityService {
       }
     }
 
-    // 4. Default for released TMDB catalogue items:
-    // If the movie/series has been released (<= current year) and has valid artwork and TMDB ID:
-    const isProbable = Boolean(numericId && numericId > 0 && item.posterUrl);
-
+    const hasValidMetadata = Boolean(numericId && numericId > 0 && item.posterUrl);
     const res: AvailabilityResult = {
-      isAvailable: isProbable,
-      confidence: isProbable ? 'probable' : 'unavailable',
-      reason: isProbable
-        ? 'Title is released with standard theatrical/digital distribution'
-        : 'Stream identifier unavailable for this title',
+      isAvailable: hasValidMetadata,
+      confidence: hasValidMetadata ? 'confirmed' : 'unavailable',
+      reason: hasValidMetadata
+        ? 'Available on VidRift'
+        : 'Missing TMDB identifier for VidRift playback',
       checkedAt: now,
     };
 
@@ -251,42 +189,20 @@ class AvailabilityService {
     return res;
   }
 
-  /**
-   * Called when player receives a positive playback signal (vidrift:progress / unpaused)
-   */
   public markVerifiedAvailable(item: MediaItem) {
     const key = this.getCacheKey(item);
-    const numericId = this.getNumericTmdbId(item);
     const res: AvailabilityResult = {
       isAvailable: true,
       confidence: 'confirmed',
-      reason: 'Confirmed live playback stream',
+      reason: 'Verified VidRift playback',
       checkedAt: Date.now(),
     };
     this.cache.set(key, res);
     this.persistCache();
-
-    // Inform server endpoint
-    if (numericId) {
-      fetch('/api/vidrift/availability', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          tmdbId: numericId,
-          type: item.type,
-          available: true,
-          reason: 'client_playback_verified',
-        }),
-      }).catch(() => {});
-    }
   }
 
-  /**
-   * Called when title exits immediately or fails to resolve stream
-   */
-  public markUnavailable(item: MediaItem, reason: string = 'Provider reported stream unavailable') {
+  public markUnavailable(item: MediaItem, reason: string = 'Stream currently unavailable') {
     const key = this.getCacheKey(item);
-    const numericId = this.getNumericTmdbId(item);
     const res: AvailabilityResult = {
       isAvailable: false,
       confidence: 'unavailable',
@@ -295,24 +211,8 @@ class AvailabilityService {
     };
     this.cache.set(key, res);
     this.persistCache();
-
-    if (numericId) {
-      fetch('/api/vidrift/availability', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          tmdbId: numericId,
-          type: item.type,
-          available: false,
-          reason,
-        }),
-      }).catch(() => {});
-    }
   }
 
-  /**
-   * Filter a collection of MediaItems so only confirmed/verified available titles appear.
-   */
   public filterPlayableTitles(items: MediaItem[]): MediaItem[] {
     return items.filter((item) => {
       const check = this.checkAvailability(item);

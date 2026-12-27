@@ -106,7 +106,7 @@ export interface MediaItem {
   isPopularSeries?: boolean;
   isEditorPick?: boolean;
   featuredInHero?: boolean;
-  // Provider Identifiers & Stream Linkage (VidRift TMDB Integration)
+  // Canonical & Provider Identifiers (TMDB Metadata Linkage)
   tmdbId?: number | string;
   anilistId?: number | string;
   localCratorId?: string;
@@ -120,6 +120,8 @@ export interface ContinueWatchingItem {
   progressPercent: number; // e.g. 64
   currentTime: string; // e.g. "1h 14m"
   totalDuration: string; // e.g. "2h 46m"
+  currentTimeSeconds?: number;
+  durationSeconds?: number;
   seasonNumber?: number;
   episodeNumber?: number;
   episodeTitle?: string;
