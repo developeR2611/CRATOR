@@ -1,8 +1,8 @@
-import { BaseProvider } from './base';
-import { VidRiftProvider } from './vidrift';
-import { HDPlay4uProvider } from './hdplay4u';
-import { ProviderHealthRegistry } from './providerHealth';
-import { logProviderEvent } from './security';
+import { BaseProvider } from './base.ts';
+import { VidRiftProvider } from './vidrift.ts';
+import { HDPlay4uProvider } from './hdplay4u.ts';
+import { ProviderHealthRegistry } from './providerHealth.ts';
+import { logProviderEvent } from './security.ts';
 import type {
   ContentType,
   NormalizedSource,
@@ -13,7 +13,7 @@ import type {
   ProviderId,
   ProviderLookupContext,
   ResolvedSourcesResponse,
-} from './types';
+} from './types.ts';
 
 export const DEFAULT_PROVIDER_PRIORITY: ProviderId[] = ['hdplay4u', 'vidrift'];
 

@@ -1,11 +1,11 @@
-import { BaseProvider } from './base';
-import { safeProbeUrl } from './security';
+import { BaseProvider } from './base.ts';
+import { safeProbeUrl } from './security.ts';
 import type {
   NormalizedSource,
   ProviderAvailabilityCheck,
   ProviderCapabilities,
   ProviderLookupContext,
-} from './types';
+} from './types.ts';
 
 export class VidRiftProvider extends BaseProvider {
   public readonly id = 'vidrift' as const;

@@ -1,8 +1,8 @@
 import express from 'express';
 import type { Request, Response } from 'express';
-import { providerManager } from './providerManager';
-import { createProviderRateLimiter, logProviderEvent } from './security';
-import type { PreferredAudioLanguage, ProviderId } from './types';
+import { providerManager } from './providerManager.ts';
+import { createProviderRateLimiter, logProviderEvent } from './security.ts';
+import type { PreferredAudioLanguage, ProviderId } from './types.ts';
 
 const router = express.Router();
 

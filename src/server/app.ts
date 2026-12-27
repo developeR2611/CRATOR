@@ -1,7 +1,7 @@
 import express from 'express';
 import type { Request, Response } from 'express';
 import dotenv from 'dotenv';
-import providersRouter from './providers/routes';
+import providersRouter from './providers/routes.ts';
 
 dotenv.config();
 

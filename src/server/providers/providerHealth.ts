@@ -1,11 +1,11 @@
-import { BaseProvider } from './base';
-import { logProviderEvent } from './security';
+import { BaseProvider } from './base.ts';
+import { logProviderEvent } from './security.ts';
 import type {
   CircuitState,
   ProviderAvailabilityCheck,
   ProviderHealthStatus,
   ProviderId,
-} from './types';
+} from './types.ts';
 
 interface ProviderHealthRecord {
   reachable: boolean;

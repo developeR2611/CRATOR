@@ -10,8 +10,8 @@ import type {
   ProviderLookupContext,
   ProviderType,
   SubtitleTrackMetadata,
-} from './types';
-import { validateExternalPlaybackUrl } from './security';
+} from './types.ts';
+import { validateExternalPlaybackUrl } from './security.ts';
 
 export interface NormalizeSourceInput {
   contentType: ContentType;

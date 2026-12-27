@@ -1,12 +1,12 @@
-import { BaseProvider } from './base';
-import { safeProbeUrl } from './security';
+import { BaseProvider } from './base.ts';
+import { safeProbeUrl } from './security.ts';
 import type {
   ContentType,
   NormalizedSource,
   ProviderAvailabilityCheck,
   ProviderCapabilities,
   ProviderLookupContext,
-} from './types';
+} from './types.ts';
 
 const IMDB_ID_PATTERN = /^tt\d{5,12}$/i;
 const TMDB_BASE_URL = 'https://api.themoviedb.org/3';
